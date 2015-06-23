@@ -843,6 +843,14 @@ config QPNP_MISC
 	  and the driver provides an API to check if this interrupt
 	  is available on the current PMIC chip.
 
+config USB_EXT_TYPE_C_PERICOM
+	tristate "USB Type-C port controller support using Pericom chip"
+	depends on I2C && GPIOLIB && DUAL_ROLE_USB_INTF
+	help
+	  Say Y here to include support for the Pericom PI5USB30216 port
+	  controller on I2C. It drives the CC pins of the connector, so
+	  without it a Type-C charger does not turn on VBUS.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
