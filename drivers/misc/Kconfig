@@ -631,6 +631,15 @@ config KINECTICS_XR_NORDIC
 	  this also parses the gpios and interrupts from device tree and sets
 	  the gpios and interrupt handler for handling the interrupt.
 
+config USB_EXT_TYPE_C_PERICOM
+	tristate "USB Type-C port controller support using Pericom chip"
+	depends on I2C && GPIOLIB
+	select TYPEC
+	help
+	  Say Y here to include support for the Pericom PI5USB30216 port
+	  controller on I2C. It drives the CC pins of the connector, so
+	  without it a Type-C charger does not turn on VBUS.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
