@@ -1107,7 +1107,7 @@ static int pil_tz_driver_probe(struct platform_device *pdev)
 		if (rc) {
 			dev_err(&pdev->dev, "Failed to find the pas_id(rc:%d)\n",
 									rc);
-			return rc;
+			goto err_bus_client;
 		}
 
 		crypto_id = MSM_BUS_MASTER_CRYPTO_CORE_0;
@@ -1124,7 +1124,7 @@ static int pil_tz_driver_probe(struct platform_device *pdev)
 
 	rc = pil_desc_init(&d->desc);
 	if (rc)
-		return rc;
+		goto err_bus_client;
 
 	init_completion(&d->stop_ack);
 
@@ -1234,6 +1234,9 @@ err_subsys:
 err_ramdump:
 	pil_desc_release(&d->desc);
 	platform_set_drvdata(pdev, NULL);
+err_bus_client:
+	if (d->bus_client)
+		msm_bus_scale_unregister_client(d->bus_client);
 
 	return rc;
 }
@@ -1245,6 +1248,8 @@ static int pil_tz_driver_exit(struct platform_device *pdev)
 	subsys_unregister(d->subsys);
 	destroy_ramdump_device(d->ramdump_dev);
 	pil_desc_release(&d->desc);
+	if (d->bus_client)
+		msm_bus_scale_unregister_client(d->bus_client);
 
 	return 0;
 }
