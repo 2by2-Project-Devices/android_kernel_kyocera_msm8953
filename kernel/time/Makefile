@@ -1,3 +1,8 @@
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2016 KYOCERA Corporation
+# (C) 2017 KYOCERA Corporation
+#
 obj-y += time.o timer.o hrtimer.o itimer.o posix-timers.o posix-cpu-timers.o
 obj-y += timekeeping.o ntp.o clocksource.o jiffies.o timer_list.o
 obj-y += timeconv.o timecounter.o posix-clock.o alarmtimer.o
@@ -32,3 +37,7 @@ $(obj)/timeconst.h: $(obj)/hz.bc $(src)/timeconst.bc FORCE
 	$(call if_changed,bc)
 
 ccflags-y += -Idrivers/cpuidle
+
+ifeq ($(CONFIG_KC_DEBUGTOOL),y)
+CFLAGS_timekeeping.o += -DKC_BATTERY_LOG_ENABLED
+endif

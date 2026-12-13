@@ -1,6 +1,11 @@
 #
 # Makefile for the linux kernel.
 #
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2016 KYOCERA Corporation
+# (C) 2017 KYOCERA Corporation
+#
 
 obj-y     = fork.o exec_domain.o panic.o \
 	    cpu.o exit.o softirq.o resource.o \
@@ -10,6 +15,10 @@ obj-y     = fork.o exec_domain.o panic.o \
 	    kthread.o sys_ni.o nsproxy.o \
 	    notifier.o ksysfs.o cred.o reboot.o \
 	    async.o range.o groups.o smpboot.o
+
+ifeq ($(CONFIG_KC_DEBUGTOOL),y)
+CFLAGS_cpu.o += -DKC_BATTERY_LOG_ENABLED
+endif
 
 ifdef CONFIG_FUNCTION_TRACER
 # Do not trace debug files and internal ftrace files

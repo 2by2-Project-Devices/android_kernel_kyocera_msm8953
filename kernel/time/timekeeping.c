@@ -7,6 +7,12 @@
  *  Please see that file for copyright and history logs.
  *
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
 
 #include <linux/timekeeper_internal.h>
 #include <linux/module.h>
@@ -23,10 +29,13 @@
 #include <linux/stop_machine.h>
 #include <linux/pvclock_gtod.h>
 #include <linux/compiler.h>
+#include <linux/rtc.h>
 
 #include "tick-internal.h"
 #include "ntp_internal.h"
 #include "timekeeping_internal.h"
+
+#include <linux/kcblog.h>
 
 #define TK_CLEAR_NTP		(1 << 0)
 #define TK_MIRROR		(1 << 1)
@@ -403,6 +412,16 @@ int pvclock_gtod_unregister_notifier(struct notifier_block *nb)
 }
 EXPORT_SYMBOL_GPL(pvclock_gtod_unregister_notifier);
 
+static void timekeeping_marker(struct timekeeper *tk)
+{
+	struct rtc_time tm;
+
+	rtc_time_to_tm(tk->xtime_sec, &tm);
+	pr_notice("%s %d-%02d-%02d %02d:%02d:%02d.%09llu UTC\n",
+				__func__, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+				tm.tm_hour, tm.tm_min, tm.tm_sec, tk->tkr_mono.xtime_nsec);
+}
+
 /*
  * Update the ktime_t based scalar nsec members of the timekeeper
  */
@@ -442,6 +461,10 @@ static void timekeeping_update(struct timekeeper *tk, unsigned int action)
 	if (action & TK_MIRROR)
 		memcpy(&shadow_timekeeper, &tk_core.timekeeper,
 		       sizeof(tk_core.timekeeper));
+
+	if (action & TK_CLEAR_NTP) {
+		timekeeping_marker(tk);
+	}
 
 	update_fast_timekeeper(tk);
 }
@@ -1157,6 +1180,10 @@ static void timekeeping_resume(void)
 	struct timespec64 ts_new, ts_delta;
 	struct timespec tmp;
 	cycle_t cycle_now, cycle_delta;
+#ifdef KC_BATTERY_LOG_ENABLED
+	struct rtc_time tm_before;
+	struct rtc_time tm_after;
+#endif
 
 	sleeptime_injected = false;
 	read_persistent_clock(&tmp);
@@ -1211,6 +1238,10 @@ static void timekeeping_resume(void)
 		sleeptime_injected = true;
 	}
 
+#ifdef KC_BATTERY_LOG_ENABLED
+	rtc_time_to_tm(tk->xtime_sec, &tm_before);
+#endif
+
 	if (sleeptime_injected)
 		__timekeeping_inject_sleeptime(tk, &ts_delta);
 
@@ -1222,8 +1253,20 @@ static void timekeeping_resume(void)
 	timekeeping_suspended = 0;
 	timekeeping_update(tk, TK_MIRROR | TK_CLOCK_WAS_SET);
 	write_seqcount_end(&tk_core.seq);
+	if (sleeptime_injected) {
+		timekeeping_marker(tk);
+	}
 	raw_spin_unlock_irqrestore(&timekeeper_lock, flags);
 
+#ifdef KC_BATTERY_LOG_ENABLED
+	rtc_time_to_tm(tk->xtime_sec, &tm_after);
+#endif
+
+#ifdef KC_BATTERY_LOG_ENABLED
+	KCBLOG("timekeep","%d-%02d-%02d %02d:%02d:%02d -> %d-%02d-%02d %02d:%02d:%02d UTC",
+		tm_before.tm_year + 1900, tm_before.tm_mon + 1, tm_before.tm_mday, tm_before.tm_hour, tm_before.tm_min, tm_before.tm_sec,
+		tm_after.tm_year + 1900, tm_after.tm_mon + 1, tm_after.tm_mday, tm_after.tm_hour, tm_after.tm_min, tm_after.tm_sec);
+#endif
 	touch_softlockup_watchdog();
 
 	clockevents_notify(CLOCK_EVT_NOTIFY_RESUME, NULL);
