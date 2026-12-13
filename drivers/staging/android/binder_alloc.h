@@ -31,15 +31,15 @@ struct binder_transaction;
  * @entry:              entry alloc->buffers
  * @rb_node:            node for allocated_buffers/free_buffers rb trees
  * @free:               true if buffer is free
- * @allow_user_free:    describe the second member of struct blah,
- * @async_transaction:  describe the second member of struct blah,
- * @debug_id:           describe the second member of struct blah,
- * @transaction:        describe the second member of struct blah,
- * @target_node:        describe the second member of struct blah,
- * @data_size:          describe the second member of struct blah,
- * @offsets_size:       describe the second member of struct blah,
- * @extra_buffers_size: describe the second member of struct blah,
- * @data:i              describe the second member of struct blah,
+ * @allow_user_free:    true while userspace may release the buffer
+ * @async_transaction:  true for a one-way transaction
+ * @debug_id:           transaction identifier for debug output
+ * @transaction:        transaction associated with this buffer, if any
+ * @target_node:        destination node, NULL for replies
+ * @data_size:          size of the transaction payload in bytes
+ * @offsets_size:       size of the object offset array in bytes
+ * @extra_buffers_size: space for scatter-gather data and the security context
+ * @data:               kernel address of the start of the payload
  *
  * Bookkeeping structure for binder transaction buffers
  */
@@ -50,8 +50,7 @@ struct binder_buffer {
 	unsigned free:1;
 	unsigned allow_user_free:1;
 	unsigned async_transaction:1;
-	unsigned free_in_progress:1;
-	unsigned debug_id:28;
+	unsigned debug_id:29;
 
 	struct binder_transaction *transaction;
 

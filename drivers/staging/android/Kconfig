@@ -1,3 +1,8 @@
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2015 KYOCERA Corporation
+#
+
 menu "Android"
 
 config ANDROID
@@ -160,6 +165,26 @@ config ANDROID_VSOC
 source "drivers/staging/android/ion/Kconfig"
 
 source "drivers/staging/android/fiq_debugger/Kconfig"
+
+config ANDROID_KCJLOG
+	bool "Android kcj log"
+	default n
+	depends on PSTORE && PSTORE_CONSOLE && PSTORE_RAM
+	select MSM_UNINIT_RAM
+
+config KCJLOG_PRODUCT_MODEL_NAME
+	string "Product model written to the Kyocera reset log"
+	depends on ANDROID_KCJLOG
+
+config KCJLOG_BUILD_DISPLAY_ID
+	string "Build ID written to the Kyocera reset log"
+	depends on ANDROID_KCJLOG
+
+config KC_DEBUGTOOL
+	bool "Kyocera diagnostic logging"
+	depends on MACH_KYOCERA_KYT32 && ANDROID_KCJLOG
+	help
+	  Include the vendor logger and low-memory and power diagnostics.
 
 endif # if ANDROID
 
