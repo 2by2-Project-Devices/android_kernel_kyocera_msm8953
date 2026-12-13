@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2012-2019, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -33,9 +37,17 @@
 #include "mdss_debug.h"
 #include "mdss_dsi_phy.h"
 #include "mdss_dba_utils.h"
+#include "disp_ext.h"
+#include <linux/kc_led.h>
+#include <linux/cyttsp5_display.h>
 
 #define XO_CLK_RATE	19200000
 #define CMDLINE_DSI_CTL_NUM_STRING_LEN 2
+
+#ifdef CONFIG_INCELL_TOUCH
+void *display_touch;
+//static void *display_touch;
+#endif
 
 /* Master structure to hold all the information about the DSI/panel */
 static struct mdss_dsi_data *mdss_dsi_res;
@@ -272,6 +284,14 @@ static int mdss_dsi_regulator_init(struct platform_device *pdev,
 	return rc;
 }
 
+#ifdef CONFIG_INCELL_TOUCH
+void cyttsp5_display_touch(void *cyttsp5_data){
+	pr_info("%s is called, display_touch = %p\n",__func__,cyttsp5_data);
+	display_touch = cyttsp5_data;
+	return;
+}
+#endif
+
 static int mdss_dsi_panel_power_off(struct mdss_panel_data *pdata)
 {
 	int ret = 0;
@@ -286,6 +306,15 @@ static int mdss_dsi_panel_power_off(struct mdss_panel_data *pdata)
 	ctrl_pdata = container_of(pdata, struct mdss_dsi_ctrl_pdata,
 				panel_data);
 
+	pr_debug("%s+: ctrl_pdata=%pK\n", __func__, ctrl_pdata);
+
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() == -1) {
+		pr_info("%s: Panel not connected\n", __func__);
+		return 0;
+	}
+#endif /* CONFIG_DISP_EXT_BOARD */
+
 	ret = mdss_dsi_panel_reset(pdata, 0);
 	if (ret) {
 		pr_warn("%s: Panel reset failed. rc=%d\n", __func__, ret);
@@ -294,6 +323,7 @@ static int mdss_dsi_panel_power_off(struct mdss_panel_data *pdata)
 
 	if (mdss_dsi_pinctrl_set_state(ctrl_pdata, false))
 		pr_debug("reset disable: pinctrl not enabled\n");
+	usleep_range(15 * 1000, 15 * 1000);
 
 	ret = msm_dss_enable_vreg(
 		ctrl_pdata->panel_power_data.vreg_config,
@@ -302,7 +332,19 @@ static int mdss_dsi_panel_power_off(struct mdss_panel_data *pdata)
 		pr_err("%s: failed to disable vregs for %s\n",
 			__func__, __mdss_dsi_pm_name(DSI_PANEL_PM));
 
+//#ifdef CONFIG_INCELL_TOUCH
+//	cyttsp5_display_suspend(display_touch, 1);
+//#endif
+
+	mdss_dsi_panel_ctl_gpio(ctrl_pdata, 0);
+
+#ifdef CONFIG_INCELL_TOUCH
+	cyttsp5_display_suspend(display_touch, 2);
+#endif
+
+	usleep_range(10 * 1000, 10 * 1000);
 end:
+	pr_debug("%s-: ret=%d\n", __func__, ret);
 	return ret;
 }
 
@@ -318,14 +360,33 @@ static int mdss_dsi_panel_power_on(struct mdss_panel_data *pdata)
 	ctrl_pdata = container_of(pdata, struct mdss_dsi_ctrl_pdata,
 				panel_data);
 
-	ret = msm_dss_enable_vreg(
-		ctrl_pdata->panel_power_data.vreg_config,
-		ctrl_pdata->panel_power_data.num_vreg, 1);
-	if (ret) {
-		pr_err("%s: failed to enable vregs for %s\n",
-			__func__, __mdss_dsi_pm_name(DSI_PANEL_PM));
-		return ret;
+	pr_debug("%s+: ctrl_pdata=%pK\n", __func__, ctrl_pdata);
+
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() == -1) {
+		pr_info("%s: Panel not connected\n", __func__);
+		return 0;
 	}
+#endif /* CONFIG_DISP_EXT_BOARD */
+
+	if (!pdata->panel_info.cont_splash_enabled) {
+#ifdef CONFIG_INCELL_TOUCH
+		cyttsp5_display_resume(display_touch, 1);
+#endif
+
+	}
+//	ret = msm_dss_enable_vreg(
+//		ctrl_pdata->panel_power_data.vreg_config,
+//		ctrl_pdata->panel_power_data.num_vreg, 1);
+//	if (ret) {
+//		pr_err("%s: failed to enable vregs for %s\n",
+//			__func__, __mdss_dsi_pm_name(DSI_PANEL_PM));
+//		return ret;
+//	}
+
+//#ifdef CONFIG_INCELL_TOUCH
+//		cyttsp5_display_resume(display_touch, 2);
+//#endif
 
 	/*
 	 * If continuous splash screen feature is enabled, then we need to
@@ -338,11 +399,13 @@ static int mdss_dsi_panel_power_on(struct mdss_panel_data *pdata)
 		if (mdss_dsi_pinctrl_set_state(ctrl_pdata, true))
 			pr_debug("reset enable: pinctrl not enabled\n");
 
-		ret = mdss_dsi_panel_reset(pdata, 1);
-		if (ret)
-			pr_err("%s: Panel reset failed. rc=%d\n",
-					__func__, ret);
+//		ret = mdss_dsi_panel_reset(pdata, 1);
+//		if (ret)
+//			pr_err("%s: Panel reset failed. rc=%d\n",
+//					__func__, ret);
 	}
+
+	pr_debug("%s-: ret=%d\n", __func__, ret);
 
 	return ret;
 }
@@ -1488,6 +1551,10 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 			  MDSS_DSI_LINK_CLK, MDSS_DSI_CLK_ON);
 	mdss_dsi_sw_reset(ctrl_pdata, true);
 
+#ifdef CONFIG_INCELL_TOUCH
+		cyttsp5_display_resume(display_touch, 2);
+#endif
+
 	/*
 	 * Issue hardware reset line after enabling the DSI clocks and data
 	 * data lanes for LP11 init
@@ -1495,7 +1562,7 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 	if (mipi->lp11_init) {
 		if (mdss_dsi_pinctrl_set_state(ctrl_pdata, true))
 			pr_debug("reset enable: pinctrl not enabled\n");
-		mdss_dsi_panel_reset(pdata, 1);
+//		mdss_dsi_panel_reset(pdata, 1);
 	}
 
 	if (mipi->init_delay)
@@ -1508,6 +1575,8 @@ int mdss_dsi_on(struct mdss_panel_data *pdata)
 		tmp |= (1<<28);
 		MIPI_OUTP((ctrl_pdata->ctrl_base) + 0xac, tmp);
 		wmb();
+
+		usleep_range(20 * 1000, 20 * 1000);
 	}
 
 	if (pdata->panel_info.type == MIPI_CMD_PANEL)
@@ -1526,6 +1595,8 @@ static int mdss_dsi_pinctrl_set_state(
 	struct pinctrl_state *pin_state;
 	struct mdss_panel_info *pinfo = NULL;
 	int rc = -EFAULT;
+
+	pr_debug("%s+: active=%d\n", __func__, active);
 
 	if (IS_ERR_OR_NULL(ctrl_pdata->pin_res.pinctrl))
 		return PTR_ERR(ctrl_pdata->pin_res.pinctrl);
@@ -1553,6 +1624,7 @@ static int mdss_dsi_pinctrl_set_state(
 		       active ? MDSS_PINCTRL_STATE_DEFAULT
 		       : MDSS_PINCTRL_STATE_SLEEP);
 	}
+	pr_debug("%s-:\n", __func__);
 	return rc;
 }
 
@@ -1713,6 +1785,10 @@ static int mdss_dsi_blank(struct mdss_panel_data *pdata, int power_state)
 	if (ctrl_pdata->ctrl_state & CTRL_STATE_PANEL_INIT) {
 		if (!pdata->panel_info.dynamic_switch_pending) {
 			ATRACE_BEGIN("dsi_panel_off");
+#ifdef CONFIG_INCELL_TOUCH
+			cyttsp5_display_suspend(display_touch, 1);
+//			cyttsp5_display_suspend(display_touch, 0);
+#endif
 			ret = ctrl_pdata->off(pdata);
 			if (ret) {
 				pr_err("%s: Panel OFF failed\n",
@@ -2602,6 +2678,12 @@ static struct device_node *mdss_dsi_get_fb_node_cb(struct platform_device *pdev)
 	return fb_node;
 }
 
+static void on_comp_notify(struct work_struct *p)
+{
+	pr_debug("%s: notify ON to LED\n", __func__);
+	light_led_disp_power_set(LIGHT_MAIN_WLED_LCD_PWREN);
+}
+
 static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 				  int event, void *arg)
 {
@@ -2611,6 +2693,8 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 	int power_state;
 	u32 mode;
 	struct mdss_panel_info *pinfo;
+	struct dsi_shared_data *sdata;
+	int i;
 
 	if (pdata == NULL) {
 		pr_err("%s: Invalid input data\n", __func__);
@@ -2643,6 +2727,28 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		ctrl_pdata->refresh_clk_rate = true;
 		break;
 	case MDSS_EVENT_LINK_READY:
+		sdata = ctrl_pdata->shared_data;
+
+		pr_debug("%s: Enable DSI core power\n", __func__);
+		for (i = DSI_CORE_PM; i < DSI_MAX_PM; i++) {
+			if ((ctrl_pdata->ctrl_state & CTRL_STATE_DSI_ACTIVE) &&
+				(!pdata->panel_info.cont_splash_enabled) &&
+				(i != DSI_CORE_PM))
+				continue;
+			rc = msm_dss_enable_vreg(
+				sdata->power_data[i].vreg_config,
+				sdata->power_data[i].num_vreg, 1);
+			if (rc) {
+				pr_err("%s: failed to enable vregs for %s\n",
+					__func__,
+					__mdss_dsi_pm_name(i));
+			} else {
+				ctrl_pdata->core_power = true;
+			}
+		}
+
+		mdss_dsi_panel_ctl_gpio(ctrl_pdata, 1);
+
 		if (ctrl_pdata->refresh_clk_rate)
 			rc = mdss_dsi_clk_refresh(pdata,
 				ctrl_pdata->update_phy_timing);
@@ -2650,6 +2756,11 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		rc = mdss_dsi_on(pdata);
 		mdss_dsi_op_mode_config(pdata->panel_info.mipi.mode,
 							pdata);
+#ifdef CONFIG_DISP_EXT_BOARD
+		if (disp_ext_board_get_panel_detect() == -1) {
+			pr_info("%s: Panel not connected\n", __func__);
+		}
+#endif /* CONFIG_DISP_EXT_BOARD */
 		break;
 	case MDSS_EVENT_UNBLANK:
 		if (ctrl_pdata->on_cmds.link_state == DSI_LP_MODE)
@@ -2657,6 +2768,7 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		break;
 	case MDSS_EVENT_POST_PANEL_ON:
 		rc = mdss_dsi_post_panel_on(pdata);
+		schedule_delayed_work(&ctrl_pdata->on_comp_work, msecs_to_jiffies(20));
 		break;
 	case MDSS_EVENT_PANEL_ON:
 		ctrl_pdata->ctrl_state |= CTRL_STATE_MDP_ACTIVE;
@@ -2665,6 +2777,9 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 		pdata->panel_info.esd_rdy = true;
 		break;
 	case MDSS_EVENT_BLANK:
+		cancel_delayed_work_sync(&ctrl_pdata->on_comp_work);
+		pr_debug("%s: notify OFF to LED\n", __func__);
+		light_led_disp_power_set(LIGHT_MAIN_WLED_LCD_PWRDIS);
 		power_state = (int) (unsigned long) arg;
 		if (ctrl_pdata->off_cmds.link_state == DSI_HS_MODE)
 			rc = mdss_dsi_blank(pdata, power_state);
@@ -2774,6 +2889,7 @@ static int mdss_dsi_event_handler(struct mdss_panel_data *pdata,
 	return rc;
 }
 
+#ifndef CONFIG_DISP_EXT_PANEL_ID
 static int mdss_dsi_set_override_cfg(char *override_cfg,
 		struct mdss_dsi_ctrl_pdata *ctrl_pdata, char *panel_cfg)
 {
@@ -2941,6 +3057,7 @@ end:
 exit:
 	return dsi_pan_node;
 }
+#endif /* CONFIG_DISP_EXT_PANEL_ID */
 
 static struct device_node *mdss_dsi_config_panel(struct platform_device *pdev,
 	int ndx)
@@ -2963,7 +3080,11 @@ static struct device_node *mdss_dsi_config_panel(struct platform_device *pdev,
 			__func__, __LINE__);
 
 	/* find panel device node */
+#ifdef CONFIG_DISP_EXT_PANEL_ID
+	dsi_pan_node = disp_ext_find_panel_of_node(pdev);
+#else
 	dsi_pan_node = mdss_dsi_find_panel_of_node(pdev, panel_cfg);
+#endif
 	if (!dsi_pan_node) {
 		pr_err("%s: can't find panel node %s\n", __func__, panel_cfg);
 		of_node_put(dsi_pan_node);
@@ -4137,11 +4258,16 @@ static int mdss_dsi_parse_gpio_params(struct platform_device *ctrl_pdev,
 		ctrl_pdata->mode_gpio = -EINVAL;
 	}
 
-	ctrl_pdata->intf_mux_gpio = of_get_named_gpio(ctrl_pdev->dev.of_node,
-			 "qcom,platform-intf-mux-gpio", 0);
-	if (!gpio_is_valid(ctrl_pdata->intf_mux_gpio))
-		pr_debug("%s:%d, intf mux gpio not specified\n",
+	ctrl_pdata->vmipi18_en_gpio = of_get_named_gpio(ctrl_pdev->dev.of_node,
+		"kc,vmipi18-en-gpio", 0);
+	if (!gpio_is_valid(ctrl_pdata->vmipi18_en_gpio))
+		pr_err("%s:%d, vmipi18_en gpio not specified\n",
 						__func__, __LINE__);
+//	ctrl_pdata->intf_mux_gpio = of_get_named_gpio(ctrl_pdev->dev.of_node,
+//			 "qcom,platform-intf-mux-gpio", 0);
+//	if (!gpio_is_valid(ctrl_pdata->intf_mux_gpio))
+//		pr_debug("%s:%d, intf mux gpio not specified\n",
+//						__func__, __LINE__);
 
 	return 0;
 }
@@ -4290,6 +4416,11 @@ int dsi_panel_device_register(struct platform_device *ctrl_pdev,
 	sdata = ctrl_pdata->shared_data;
 
 	if (pinfo->ulps_suspend_enabled) {
+#ifdef CONFIG_DISP_EXT_BOARD
+		if (disp_ext_board_get_panel_detect() == -1) {
+			pr_info("%s: Panel not connected\n", __func__);
+		} else {
+#endif /* CONFIG_DISP_EXT_BOARD */
 		rc = msm_dss_enable_vreg(
 			sdata->power_data[DSI_PHY_PM].vreg_config,
 			sdata->power_data[DSI_PHY_PM].num_vreg, 1);
@@ -4298,6 +4429,9 @@ int dsi_panel_device_register(struct platform_device *ctrl_pdev,
 				__func__);
 			return rc;
 		}
+#ifdef CONFIG_DISP_EXT_BOARD
+		}
+#endif /* CONFIG_DISP_EXT_BOARD */
 	}
 
 	pinfo->cont_splash_enabled =
@@ -4329,6 +4463,8 @@ int dsi_panel_device_register(struct platform_device *ctrl_pdev,
 
 	panel_debug_register_base("panel",
 		ctrl_pdata->ctrl_base, ctrl_pdata->reg_size);
+
+	INIT_DELAYED_WORK(&ctrl_pdata->on_comp_work, on_comp_notify);
 
 	pr_debug("%s: Panel data initialized\n", __func__);
 	return 0;

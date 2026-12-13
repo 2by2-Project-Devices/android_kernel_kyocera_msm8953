@@ -1,4 +1,8 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
+/*
  * Core MDSS framebuffer driver.
  *
  * Copyright (C) 2007 Google Incorporated
@@ -55,6 +59,7 @@
 #include "mdss_smmu.h"
 #include "mdss_mdp.h"
 #include "mdp3_ctrl.h"
+#include "disp_ext.h"
 
 #ifdef CONFIG_FB_MSM_TRIPLE_BUFFER
 #define MDSS_FB_NUM 3
@@ -93,6 +98,12 @@ static u32 mdss_fb_pseudo_palette[16] = {
 };
 
 static struct msm_mdp_interface *mdp_instance;
+
+#ifdef CONFIG_DISP_EXT_DIAG
+uint8_t fb_dbg_msg_level = 0x00;
+u32 msm_fb_msg_level = 7;
+extern int disp_ext_diag_bta_status_check(struct mdss_dsi_ctrl_pdata *ctrl_pdata);
+#endif /* CONFIG_DISP_EXT_DIAG */
 
 static int mdss_fb_register(struct msm_fb_data_type *mfd);
 static int mdss_fb_open(struct fb_info *info, int user);
@@ -797,6 +808,17 @@ static ssize_t mdss_fb_change_dfps_mode(struct device *dev,
 	return len;
 }
 
+static ssize_t mdss_fb_dump_state(struct device *dev,
+	struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct fb_info *fbi = dev_get_drvdata(dev);
+	struct msm_fb_data_type *mfd = fbi->par;
+
+	disp_ext_print_dsi_state(mfd);
+
+	return count;
+}
+
 static ssize_t mdss_fb_get_dfps_mode(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
@@ -886,6 +908,71 @@ static ssize_t mdss_fb_get_persist_mode(struct device *dev,
 	return ret;
 }
 
+#ifdef CONFIG_DISP_EXT_SRE
+static ssize_t msm_fb_set_sre_mode(struct device *dev,
+	struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct fb_info *fbi = dev_get_drvdata(dev);
+	struct msm_fb_data_type *mfd = (struct msm_fb_data_type *)fbi->par;
+	struct mdss_mdp_ctl *mdp_ctl = NULL;
+	struct mdss_panel_data *pdata = NULL;
+	struct mdss_dsi_ctrl_pdata *ctrl = NULL;
+	int rc = 0;
+	int sre_mode = 0;
+
+	rc = kstrtoint(buf, 10, &sre_mode);
+	if (rc) {
+		pr_err("kstrtoint failed. rc=%d\n", rc);
+		return rc;
+	}
+
+	mdp_ctl = mfd_to_ctl(mfd);
+	if (!mdp_ctl) {
+		pr_err("%s: mdp_ctl is null\n", __func__);
+		return count;
+	}
+	pdata = dev_get_platdata(&mfd->pdev->dev);
+	if (!pdata) {
+		pr_err("%s: pdata is null\n", __func__);
+		return count;
+	}
+	ctrl = container_of(pdata, struct mdss_dsi_ctrl_pdata, panel_data);
+	if (!ctrl) {
+		pr_err("%s: ctrl is null\n", __func__);
+		return count;
+	}
+
+	pr_debug("sre_mode = %d\n", sre_mode);
+
+	lock_fb_info(mfd->fbi);
+	mutex_lock(&mdp_ctl->offlock);
+
+	if ( sre_mode >= 0 && sre_mode <= ctrl->sre_mode_max)
+		ctrl->user_sre_mode = sre_mode;
+	if (mdss_panel_is_power_off(mfd->panel_power_state) || mfd->shutdown_pending) {
+		pr_info("%s: DSI turning off, avoiding send sre command\n", __func__);
+	}
+	else{
+		disp_ext_sre(ctrl, sre_mode);
+	}
+
+	mutex_unlock(&mdp_ctl->offlock);
+	unlock_fb_info(mfd->fbi);
+
+	return count;
+
+}
+
+static ssize_t msm_fb_get_sre_mode(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct fb_info *fbi = dev_get_drvdata(dev);
+	struct msm_fb_data_type *mfd = (struct msm_fb_data_type *)fbi->par;
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", disp_ext_get_sre_value(mfd));
+}
+#endif /* CONFIG_DISP_EXT_SRE */
+
 static DEVICE_ATTR(msm_fb_type, S_IRUGO, mdss_fb_get_type, NULL);
 static DEVICE_ATTR(msm_fb_split, S_IRUGO | S_IWUSR, mdss_fb_show_split,
 					mdss_fb_store_split);
@@ -900,12 +987,17 @@ static DEVICE_ATTR(msm_fb_thermal_level, S_IRUGO | S_IWUSR,
 	mdss_fb_get_thermal_level, mdss_fb_set_thermal_level);
 static DEVICE_ATTR(msm_fb_panel_status, S_IRUGO | S_IWUSR,
 	mdss_fb_get_panel_status, mdss_fb_force_panel_dead);
+static DEVICE_ATTR(dump_state, S_IWUSR, NULL, mdss_fb_dump_state);
 static DEVICE_ATTR(msm_fb_dfps_mode, S_IRUGO | S_IWUSR,
 	mdss_fb_get_dfps_mode, mdss_fb_change_dfps_mode);
 static DEVICE_ATTR(measured_fps, S_IRUGO | S_IWUSR | S_IWGRP,
 	mdss_fb_get_fps_info, NULL);
 static DEVICE_ATTR(msm_fb_persist_mode, S_IRUGO | S_IWUSR,
 	mdss_fb_get_persist_mode, mdss_fb_change_persist_mode);
+#ifdef CONFIG_DISP_EXT_SRE
+static DEVICE_ATTR(sre_mode, S_IRUGO | S_IWUSR,
+	msm_fb_get_sre_mode, msm_fb_set_sre_mode);
+#endif /* CONFIG_DISP_EXT_SRE */
 static struct attribute *mdss_fb_attrs[] = {
 	&dev_attr_msm_fb_type.attr,
 	&dev_attr_msm_fb_split.attr,
@@ -916,9 +1008,13 @@ static struct attribute *mdss_fb_attrs[] = {
 	&dev_attr_msm_fb_src_split_info.attr,
 	&dev_attr_msm_fb_thermal_level.attr,
 	&dev_attr_msm_fb_panel_status.attr,
+	&dev_attr_dump_state.attr,
 	&dev_attr_msm_fb_dfps_mode.attr,
 	&dev_attr_measured_fps.attr,
 	&dev_attr_msm_fb_persist_mode.attr,
+#ifdef CONFIG_DISP_EXT_SRE
+	&dev_attr_sre_mode.attr,
+#endif /* CONFIG_DISP_EXT_SRE */
 	NULL,
 };
 
@@ -950,6 +1046,8 @@ static void mdss_fb_shutdown(struct platform_device *pdev)
 
 	mfd->shutdown_pending = true;
 
+	pr_debug("%s+: index=%d\n", __func__, mfd->index);
+
 	/* wake up threads waiting on idle or kickoff queues */
 	wake_up_all(&mfd->idle_wait_q);
 	wake_up_all(&mfd->kickoff_wait_q);
@@ -958,6 +1056,7 @@ static void mdss_fb_shutdown(struct platform_device *pdev)
 	mdss_fb_release_all(mfd->fbi, true);
 	sysfs_notify(&mfd->fbi->dev->kobj, NULL, "show_blank_event");
 	unlock_fb_info(mfd->fbi);
+	pr_debug("%s-:\n", __func__);
 }
 
 static void mdss_fb_input_event_handler(struct input_handle *handle,
@@ -1973,6 +2072,7 @@ static int mdss_fb_blank_unblank(struct msm_fb_data_type *mfd)
 	}
 
 error:
+	pr_debug("%s-: ret=%d\n", __func__, ret);
 	return ret;
 }
 
@@ -2073,6 +2173,8 @@ static int mdss_fb_blank_sub(int blank_mode, struct fb_info *info,
 	sysfs_notify(&mfd->fbi->dev->kobj, NULL, "show_blank_event");
 
 	ATRACE_END(trace_buffer);
+
+	pr_debug("%s-: mode=%d\n", __func__, blank_mode);
 
 	return ret;
 }
@@ -3384,6 +3486,8 @@ int mdss_fb_atomic_commit(struct fb_info *info,
 		return -EPERM;
 	}
 
+	pr_debug("%s+:\n", __func__);
+
 	if ((mdss_fb_is_power_off(mfd)) &&
 		!((mfd->dcm_state == DCM_ENTER) &&
 		(mfd->panel.type == MIPI_CMD_PANEL))) {
@@ -3494,6 +3598,9 @@ static int mdss_fb_pan_display(struct fb_var_screeninfo *var,
 	memset(&disp_commit, 0, sizeof(disp_commit));
 	disp_commit.wait_for_finish = true;
 	memcpy(&disp_commit.var, var, sizeof(struct fb_var_screeninfo));
+
+	pr_debug("%s-:\n", __func__);
+
 	return mdss_fb_pan_display_ex(info, &disp_commit);
 }
 
@@ -4397,6 +4504,12 @@ static int mdss_fb_display_commit(struct fb_info *info,
 {
 	int ret;
 	struct mdp_display_commit disp_commit;
+#ifdef CONFIG_DISP_EXT_DIAG
+	struct msm_fb_data_type *mfd = (struct msm_fb_data_type *)info->par;
+	struct mdss_panel_data *pdata;
+	struct mdss_dsi_ctrl_pdata *ctrl_pdata = NULL;
+#endif /* CONFIG_DISP_EXT_DIAG */
+
 	ret = copy_from_user(&disp_commit, argp,
 			sizeof(disp_commit));
 	if (ret) {
@@ -4404,6 +4517,18 @@ static int mdss_fb_display_commit(struct fb_info *info,
 		return ret;
 	}
 	ret = mdss_fb_pan_display_ex(info, &disp_commit);
+
+#ifdef CONFIG_DISP_EXT_DIAG
+	if (disp_ext_diag_event_flag_check() & (IMG_ERR_CHECK | MIPI_ERR_CHECK)) {
+		pdata = dev_get_platdata(&mfd->pdev->dev);
+		ctrl_pdata = container_of(pdata, struct mdss_dsi_ctrl_pdata,
+					panel_data);
+		disp_ext_diag_bta_status_check(ctrl_pdata);
+		MIPI_OUTP((ctrl_pdata->ctrl_base) + 0x098, 0x00);	/* trigger OFF */
+		wmb();
+	}
+#endif /* CONFIG_DISP_EXT_DIAG */
+
 	return ret;
 }
 
@@ -4871,6 +4996,11 @@ int mdss_fb_do_ioctl(struct fb_info *info, unsigned int cmd,
 	if (ret)
 		goto exit;
 
+	if (disp_ext_is_invalid_all()) {
+		pr_err("[Display] skip %s: KFBM and Panel Not Connect\n", __func__);
+		return 0;
+	}
+
 	switch (cmd) {
 	case MSMFB_CURSOR:
 		ret = mdss_fb_cursor(info, argp);
@@ -4914,12 +5044,191 @@ int mdss_fb_do_ioctl(struct fb_info *info, unsigned int cmd,
 		ret = mdss_fb_mode_switch(mfd, dsi_mode);
 		break;
 	case MSMFB_ATOMIC_COMMIT:
+		if (disp_ext_is_invalid()) {
+			ret = 0;
+			goto exit;
+		}
+		pr_debug("%s: Start MSMFB_ATOMIC_COMMIT\n", __func__);
 		ret = mdss_fb_atomic_commit_ioctl(info, argp, file);
+		pr_debug("%s: End MSMFB_ATOMIC_COMMIT\n", __func__);
 		break;
 
 	case MSMFB_ASYNC_POSITION_UPDATE:
 		ret = mdss_fb_async_position_update_ioctl(info, argp);
 		break;
+
+#ifdef CONFIG_DISP_EXT_DIAG
+	case MSMFB_MIPI_REG_WRITE:
+		pr_info("DISP MSMFB_MIPI_REG_WRITE \n");
+		ret = disp_ext_diag_reg_write(info, cmd, arg);
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_MIPI_REG_READ:
+		pr_info("DISP MSMFB_MIPI_REG_READ \n");
+		ret = disp_ext_diag_reg_read(info, cmd, arg);
+		if (ret) {
+			/* Error */
+			goto exit;
+		}
+		break;
+
+	case MSMFB_DISPLAY_STANDBY:
+	{
+		unsigned int display_standby_flag;
+
+		ret = copy_from_user(&display_standby_flag, argp, sizeof(unsigned int));
+		if (ret) {
+			goto exit;
+		}
+
+		switch (display_standby_flag) {
+		case 0:
+			pr_info("DISP MSMFB_DISPLAY_STANDBY FB_BLANK_UNBLANK \n");
+			mdss_fb_blank_sub(FB_BLANK_UNBLANK, info, mfd->op_enable);
+			break;
+		case 1:
+			pr_info("DISP MSMFB_DISPLAY_STANDBY FB_BLANK_POWERDOWN \n");
+			mdss_fb_blank_sub(FB_BLANK_POWERDOWN, info, mfd->op_enable);
+			break;
+		default:
+			ret = -EINVAL;
+		}
+		goto exit;
+	}
+		break;
+
+	case MSMFB_ERR_CHK_START:
+		pr_info("MSMFB_ERR_CHK_START \n");
+		ret = disp_ext_diag_err_check_start(info, cmd, arg);
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_ERR_CHK_STOP:
+		pr_info("MSMFB_ERR_CHK_STOP \n");
+		ret = disp_ext_diag_err_check_stop(info, cmd, arg);
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_CURRENT_ERR_STAT:
+		pr_info("MSMFB_CURRENT_ERR_STAT \n");
+		ret = disp_ext_diag_current_err_stat(info, cmd, arg);
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_CURRENT_ERR_CLEAR:
+		pr_info("MSMFB_CURRENT_ERR_CLEAR \n");
+		ret = disp_ext_diag_current_err_clear();
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_IMG_TRANSFER_ON:
+		pr_info("MSMFB_IMG_TRANSFER_ON \n");
+		ret = disp_ext_diag_img_transfer_sw(info, cmd);
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_IMG_TRANSFER_OFF:
+		pr_info("MSMFB_IMG_TRANSFER_OFF \n");
+		ret = disp_ext_diag_img_transfer_sw(info, cmd);
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_CHANGE_TRANSFER_RATE:
+		pr_info("DISP MSMFB_CHANGE_TRANSFER_RATE \n");
+		ret = disp_ext_diag_tx_rate(info, cmd, arg);
+		if (ret) {
+			/* Error */
+			goto exit;
+		}
+		break;
+
+	case MSMFB_RESUME_SW_REFRESHER:
+		pr_info("MSMFB_RESUME_SW_REFRESHER \n");
+		ret = disp_ext_diag_refresher_start(info, argp);
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_SUSPEND_SW_REFRESHER:
+		pr_info("MSMFB_SUSPEND_SW_REFRESHER \n");
+		ret = disp_ext_diag_refresher_stop();
+		if (ret) {
+			goto exit;
+		}
+		break;
+
+	case MSMFB_DISP_MSG_OUT:
+	{
+		struct disp_diag_message_out msg_out_parm;
+		pr_info("DISP MSMFB_DISP_MSG_OUT \n");
+		/* Get arg */
+		ret = copy_from_user(&msg_out_parm, argp, sizeof(struct disp_diag_message_out));
+		if (ret) {
+			/* Error */
+			pr_err("MSMFB_DISP_MSG_OUT: error [%d] \n", ret);
+			goto exit;
+		}
+		pr_info("MSMFB_DISP_MSG_OUT: msg_out_parm.type 0x%02x\n", msg_out_parm.type);
+		switch( msg_out_parm.type ) {
+		case 0x00:
+			fb_dbg_msg_level = msg_out_parm.level;
+			pr_info("MSMFB_DISP_MSG_OUT: fb_dbg_msg_level = %d\n", fb_dbg_msg_level);
+			break;
+		case 0x01:
+			msm_fb_msg_level = (u32)msg_out_parm.level;
+			pr_info("MSMFB_DISP_MSG_OUT: msm_fb_msg_level = %d\n", msm_fb_msg_level);
+			break;
+		case 0xF0:
+			fb_dbg_msg_level = 1;
+			msm_fb_msg_level = 8;
+			pr_info("MSMFB_DISP_MSG_OUT: full output\n");
+			break;
+		case 0xF1:
+			/* level reset */
+			fb_dbg_msg_level = 0;
+			msm_fb_msg_level = 7;
+			pr_info("MSMFB_DISP_MSG_OUT: level reset\n");
+			break;
+		default:
+			/* Error */
+			pr_err("MSMFB_DISP_MSG_OUT: param error\n");
+			ret = -EINVAL;
+			break;
+		}
+	}
+		break;
+
+	case MSMFB_OTP_READ:
+		pr_info("DISP MSMFB_OTP_READ \n");
+		ret = disp_ext_otp_check_value();
+		ret = copy_to_user(argp, &ret, sizeof(ret));
+		break;
+
+#ifdef CONFIG_DISP_EXT_BOARD
+	case MSMFB_DISP_DET_GET:
+		pr_info("MSMFB_DISP_DET_GET \n");
+		ret = disp_ext_board_get_panel_detect();
+		ret = copy_to_user(argp, &ret, sizeof(int));
+		break;
+#endif /* CONFIG_DISP_EXT_BOARD */
+
+#endif /* CONFIG_DISP_EXT_DIAG */
 
 	default:
 		if (mfd->mdp.ioctl_handler)
@@ -5076,6 +5385,10 @@ int __init mdss_fb_init(void)
 
 	if (platform_driver_register(&mdss_fb_driver))
 		return rc;
+
+#ifdef CONFIG_DISP_EXT_DIAG
+	disp_ext_diag_init();
+#endif /* CONFIG_DISP_EXT_DIAG */
 
 	return 0;
 }

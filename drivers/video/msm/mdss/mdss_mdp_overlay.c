@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -38,6 +42,8 @@
 #include "mdss_smmu.h"
 #include "mdss_mdp_wfd.h"
 #include "mdss_dsi_clk.h"
+
+#include "disp_ext.h"
 
 #define VSYNC_PERIOD 16
 #define BORDERFILL_NDX	0x0BF000BF
@@ -991,6 +997,9 @@ skip_reconfigure:
 	*ppipe = pipe;
 
 	mdss_mdp_pipe_unmap(pipe);
+
+	pr_debug("%s-: ctl=%u req id=%x ret=%d\n",
+		__func__, mdp5_data->ctl->num, req->id, ret);
 
 	return ret;
 exit_fail:
@@ -2867,6 +2876,7 @@ int mdss_mdp_overlay_kickoff(struct msm_fb_data_type *mfd,
 	if (!ctl || !ctl->mixer_left)
 		return -ENODEV;
 
+	pr_debug("%s+:\n", __func__);
 	ATRACE_BEGIN(__func__);
 	if (ctl->shared_lock) {
 		mdss_mdp_ctl_notify(ctl, MDP_NOTIFY_FRAME_BEGIN);
@@ -3019,6 +3029,7 @@ commit_fail:
 		mutex_unlock(ctl->shared_lock);
 	mdss_iommu_ctrl(0);
 	ATRACE_END(__func__);
+	pr_debug("%s-:\n", __func__);
 
 	return ret;
 }
@@ -4991,8 +5002,10 @@ static int mdss_mdp_pp_ioctl(struct msm_fb_data_type *mfd,
 	u32 copy_from_kernel = 0;
 
 	ret = copy_from_user(&mdp_pp, argp, sizeof(mdp_pp));
-	if (ret)
+	if (ret) {
+		pr_err("%s: copy_from_user failed. ret=%d\n", __func__, ret);
 		return ret;
+	}
 
 	/* Supprt only MDP register read/write and
 	exit_dcm in DCM state*/
@@ -5091,6 +5104,9 @@ static int mdss_mdp_pp_ioctl(struct msm_fb_data_type *mfd,
 	}
 	if ((ret == 0) && copyback)
 		ret = copy_to_user(argp, &mdp_pp, sizeof(struct msmfb_mdp_pp));
+	if (ret) {
+		pr_err("%s: copy_to_user failed. ret=%d\n", __func__, ret);
+	}
 	return ret;
 }
 
@@ -5145,6 +5161,9 @@ static int mdss_mdp_histo_ioctl(struct msm_fb_data_type *mfd, u32 cmd,
 	default:
 		break;
 	}
+	if (ret) {
+		pr_err("%s: ioctl(%X) failed. ret=%d\n", __func__, cmd, ret);
+	}
 	return ret;
 }
 
@@ -5173,6 +5192,9 @@ static int mdss_fb_set_metadata(struct msm_fb_data_type *mfd,
 		pr_warn("unsupported request to MDP META IOCTL\n");
 		ret = -EINVAL;
 		break;
+	}
+	if (ret) {
+		pr_err("%s: op(%d) failed. ret=%d\n", __func__, metadata->op, ret);
 	}
 	return ret;
 }
@@ -5663,6 +5685,8 @@ static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
 		break;
 
 	case MSMFB_OVERLAY_SET:
+		if (disp_ext_is_invalid())
+			return 0;
 		req = kmalloc(sizeof(struct mdp_overlay), GFP_KERNEL);
 		if (!req)
 			return -ENOMEM;
@@ -5678,11 +5702,15 @@ static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
 		break;
 
 	case MSMFB_OVERLAY_UNSET:
+		if (disp_ext_is_invalid())
+			return 0;
 		if (!IS_ERR_VALUE(copy_from_user(&val, argp, sizeof(val))))
 			ret = mdss_mdp_overlay_unset(mfd, val);
 		break;
 
 	case MSMFB_OVERLAY_PLAY:
+		if (disp_ext_is_invalid())
+			return 0;
 		ret = copy_from_user(&data, argp, sizeof(data));
 		if (!ret)
 			ret = mdss_mdp_overlay_play(mfd, &data);
@@ -5692,6 +5720,8 @@ static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
 		break;
 
 	case MSMFB_OVERLAY_VSYNC_CTRL:
+		if (disp_ext_is_invalid())
+			return 0;
 		if (!copy_from_user(&val, argp, sizeof(val))) {
 			ret = mdss_mdp_overlay_vsync_ctrl(mfd, val);
 		} else {
@@ -5717,6 +5747,8 @@ static int mdss_mdp_overlay_ioctl_handler(struct msm_fb_data_type *mfd,
 		break;
 
 	case MSMFB_OVERLAY_PREPARE:
+		if (disp_ext_is_invalid())
+			return 0;
 		ret = __handle_ioctl_overlay_prepare(mfd, argp);
 		break;
 	case MSMFB_MDP_SET_CFG:
@@ -6103,7 +6135,7 @@ ctl_stop:
 					FPS_RESOLUTION_HZ);
 		u32 vsync_time = 1000 / (fps ? : DEFAULT_FRAME_RATE);
 
-		msleep(vsync_time);
+		usleep_range(vsync_time*1000, vsync_time*1000);
 
 		mutex_lock(&mfd->mdp_sync_pt_data.sync_mutex);
 		retire_cnt = mdp5_data->retire_cnt;

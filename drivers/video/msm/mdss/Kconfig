@@ -1,3 +1,6 @@
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2017 KYOCERA Corporation
+
 config FB_MSM_MDSS_WRITEBACK
 	bool "MDSS Writeback Panel"
 	---help---
@@ -82,3 +85,29 @@ config FB_MSM_MDSS_FRC_DEBUG
 	frame rate control (FRC) debugging features to: Collect video frame
 	statistics and check whether its output pattern matches expected
 	cadence.
+
+config DISP_EXT_UTIL
+	bool "To enable the display utility"
+	---help---
+	  Say Y here if you want to enable the utility of your display.
+
+config DISP_EXT_DIAG
+	bool "To enable the display diag function"
+	---help---
+	  Say Y here if you want to enable the diag function of your display.
+
+config DISP_EXT_BOARD
+	bool "Enables the detection function of the display board"
+	---help---
+	  Say Y here if you want to enable the detection function of your display.
+
+config DISP_EXT_PANEL_ID
+	bool "To enable the panel identification function"
+	---help---
+	  Say Y here if you want to enable the panel identification function.
+
+config DISP_EXT_SRE
+	bool "To enable the display Sunlight-Readability-Enhancement function"
+	---help---
+	  Say Y here if you want to enable the Sunlight-Readability-Enhancement
+	  function of your display.

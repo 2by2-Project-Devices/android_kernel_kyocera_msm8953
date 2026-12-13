@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -28,6 +32,8 @@
 #ifdef TARGET_HW_MDSS_HDMI
 #include "mdss_dba_utils.h"
 #endif
+#include "disp_ext.h"
+
 #define DT_CMD_HDR 6
 #define MIN_REFRESH_RATE 48
 #define DEFAULT_MDP_TRANSFER_TIME 14000
@@ -181,7 +187,7 @@ static void mdss_dsi_panel_apply_settings(struct mdss_dsi_ctrl_pdata *ctrl,
 	mdss_dsi_cmdlist_put(ctrl, &cmdreq);
 }
 
-static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
+void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 			struct dsi_panel_cmds *pcmds, u32 flags)
 {
 	struct dcs_cmd_req cmdreq;
@@ -192,6 +198,8 @@ static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 		if (ctrl->ndx != DSI_CTRL_LEFT)
 			return;
 	}
+
+	pr_debug("%s+: pcmds->cmd_cnt=%d\n", __func__, pcmds->cmd_cnt);
 
 	memset(&cmdreq, 0, sizeof(cmdreq));
 	cmdreq.cmds = pcmds->cmds;
@@ -208,6 +216,8 @@ static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 	cmdreq.cb = NULL;
 
 	mdss_dsi_cmdlist_put(ctrl, &cmdreq);
+
+	pr_debug("%s-:\n", __func__);
 }
 
 static char led_pwm1[2] = {0x51, 0x0};	/* DTYPE_DCS_WRITE1 */
@@ -408,6 +418,13 @@ int mdss_dsi_panel_reset(struct mdss_panel_data *pdata, int enable)
 
 	pr_debug("%s: enable = %d\n", __func__, enable);
 
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() == -1) {
+		pr_info("%s: Panel not connected\n", __func__);
+		return 0;
+	}
+#endif /* CONFIG_DISP_EXT_BOARD */
+
 	if (enable) {
 		rc = mdss_dsi_request_gpios(ctrl_pdata);
 		if (rc) {
@@ -486,8 +503,9 @@ int mdss_dsi_panel_reset(struct mdss_panel_data *pdata, int enable)
 			usleep_range(100, 110);
 			gpio_free(ctrl_pdata->disp_en_gpio);
 		}
-		gpio_set_value((ctrl_pdata->rst_gpio), 0);
-		gpio_free(ctrl_pdata->rst_gpio);
+		usleep_range(80 * 1000, 80 * 1000);
+//		gpio_set_value((ctrl_pdata->rst_gpio), 0);
+//		gpio_free(ctrl_pdata->rst_gpio);
 		if (gpio_is_valid(ctrl_pdata->mode_gpio))
 			gpio_free(ctrl_pdata->mode_gpio);
 	}
@@ -833,7 +851,7 @@ static void mdss_dsi_panel_bl_ctrl(struct mdss_panel_data *pdata,
 		}
 		break;
 	default:
-		pr_err("%s: Unknown bl_ctrl configuration\n",
+		pr_debug("%s: Unknown bl_ctrl configuration\n",
 			__func__);
 		break;
 	}
@@ -878,6 +896,11 @@ static int mdss_dsi_panel_on(struct mdss_panel_data *pdata)
 			goto end;
 	}
 
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() == -1) {
+		pr_info("%s: Panel not connected\n", __func__);
+	}
+#endif /* CONFIG_DISP_EXT_BOARD */
 	on_cmds = &ctrl->on_cmds;
 
 	if ((pinfo->mipi.dms_mode == DYNAMIC_MODE_SWITCH_IMMEDIATE) &&
@@ -948,6 +971,10 @@ static int mdss_dsi_post_panel_on(struct mdss_panel_data *pdata)
 		mdss_dsi_panel_cmds_send(ctrl, cmds, CMD_REQ_COMMIT);
 	}
 
+#ifdef CONFIG_DISP_EXT_SRE
+	disp_ext_sre(ctrl, (unsigned int)ctrl->user_sre_mode);
+#endif /* CONFIG_DISP_EXT_SRE */
+
 	mdss_dsi_post_panel_on_hdmi(pinfo);
 
 end:
@@ -993,6 +1020,9 @@ static int mdss_dsi_panel_off(struct mdss_panel_data *pdata)
 		if (ctrl->ndx != DSI_CTRL_LEFT)
 			goto end;
 	}
+#ifdef CONFIG_DISP_EXT_SRE
+	disp_ext_sre(ctrl, 0);
+#endif /* CONFIG_DISP_EXT_SRE */
 
 	if (ctrl->off_cmds.cmd_cnt)
 		mdss_dsi_panel_cmds_send(ctrl, &ctrl->off_cmds, CMD_REQ_COMMIT);
@@ -1053,8 +1083,7 @@ static void mdss_dsi_parse_trigger(struct device_node *np, char *trigger,
 	}
 }
 
-
-static int mdss_dsi_parse_dcs_cmds(struct device_node *np,
+int mdss_dsi_parse_dcs_cmds(struct device_node *np,
 		struct dsi_panel_cmds *pcmds, char *cmd_key, char *link_key)
 {
 	const char *data;
@@ -2833,6 +2862,10 @@ static int mdss_panel_parse_dt(struct device_node *np,
 	if (rc)
 		goto error;
 
+#ifdef CONFIG_DISP_EXT_SRE
+	disp_ext_parse_sre_params(np, ctrl_pdata);
+#endif /* CONFIG_DISP_EXT_SRE */
+
 	return 0;
 
 error:
@@ -2885,4 +2918,34 @@ int mdss_dsi_panel_init(struct device_node *node,
 	ctrl_pdata->switch_mode = mdss_dsi_panel_switch_mode;
 	ctrl_pdata->panel_data.get_idle = mdss_dsi_panel_get_idle_mode;
 	return 0;
+}
+
+void mdss_dsi_panel_ctl_gpio(struct mdss_dsi_ctrl_pdata *ctrl_pdata, int enable)
+{
+	int rc = 0;
+
+	pr_debug("%s+: enable=%d\n", __func__, enable);
+
+	if (!gpio_is_valid(ctrl_pdata->vmipi18_en_gpio)) {
+		pr_err("%s:%d, vmipi18_en_gpio line not configured\n",
+			   __func__, __LINE__);
+		return;
+	}
+
+	if(enable){
+		rc = gpio_request(ctrl_pdata->vmipi18_en_gpio, "vmipi18_en");
+		if (rc) {
+			pr_err("request vmipi18_en reset gpio failed, rc=%d\n",
+				rc);
+			return;
+		}
+		gpio_set_value(ctrl_pdata->vmipi18_en_gpio, 1);
+		usleep_range(15*1000, 15*1000);
+	}else{
+		usleep_range(80*1000, 80*1000);
+		gpio_set_value(ctrl_pdata->vmipi18_en_gpio, 0);
+		gpio_free(ctrl_pdata->vmipi18_en_gpio);
+		usleep_range(3*1000, 3*1000);
+	}
+	pr_debug("%s-:\n", __func__);
 }

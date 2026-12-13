@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2013-2015, 2017-2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -19,6 +23,7 @@
 #include "mdss_dsi.h"
 #include "mdp3_ctrl.h"
 #include "mdss_spi_panel.h"
+#include "disp_ext.h"
 
 /*
  * mdp3_check_te_status() - Check the status of panel for TE based ESD.
@@ -136,6 +141,14 @@ void mdp3_check_dsi_ctrl_status(struct work_struct *work,
 		mutex_unlock(&mdp3_session->lock);
 		return;
 	}
+
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() != 1) {
+		pr_err("%s: Panel not connected\n", __func__);
+		mutex_unlock(&mdp3_session->lock);
+		return;
+	}
+#endif /* CONFIG_DISP_EXT_BOARD */
 
 	if (mdp3_session->wait_for_dma_done)
 		ret = mdp3_session->wait_for_dma_done(mdp3_session);

@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ */
 /* Copyright (c) 2013-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -15,9 +19,11 @@
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
 #include <linux/interrupt.h>
+#include <linux/cyttsp5_display.h>
 
 #include "mdss_dsi.h"
 #include "mdss_mdp.h"
+#include "disp_ext.h"
 
 /*
  * mdss_check_te_status() - Check the status of panel for TE based ESD.
@@ -45,6 +51,10 @@ static bool mdss_check_te_status(struct mdss_dsi_ctrl_pdata *ctrl_pdata,
 	return ret;
 }
 
+#ifdef CONFIG_INCELL_TOUCH
+extern void *display_touch;
+#endif
+
 /*
  * mdss_check_dsi_ctrl_status() - Check MDP5 DSI controller status periodically.
  * @work     : dsi controller status data
@@ -63,6 +73,7 @@ void mdss_check_dsi_ctrl_status(struct work_struct *work, uint32_t interval)
 	struct mdss_overlay_private *mdp5_data = NULL;
 	struct mdss_mdp_ctl *ctl = NULL;
 	int ret = 0;
+	int ret_touch = 0;
 
 	pstatus_data = container_of(to_delayed_work(work),
 		struct dsi_status_data, check_status);
@@ -141,6 +152,15 @@ void mdss_check_dsi_ctrl_status(struct work_struct *work, uint32_t interval)
 		return;
 	}
 
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() != 1) {
+		if (mipi->mode == DSI_CMD_MODE)
+			mutex_unlock(&mdp5_data->ov_lock);
+		mutex_unlock(&ctl->offlock);
+		pr_err("%s: Panel not connected\n", __func__);
+		return;
+	}
+#endif /* CONFIG_DISP_EXT_BOARD */
 	/*
 	 * For the command mode panels, we return pan display
 	 * IOCTL on vsync interrupt. So, after vsync interrupt comes
@@ -164,8 +184,12 @@ void mdss_check_dsi_ctrl_status(struct work_struct *work, uint32_t interval)
 	if ((mipi->mode == DSI_CMD_MODE) && !ctrl_pdata->burst_mode_enabled)
 		mutex_unlock(&mdp5_data->ov_lock);
 
+#ifdef CONFIG_INCELL_TOUCH
+	ret_touch = cyttsp5_display_watchdog(display_touch);
+#endif
+
 	if ((pstatus_data->mfd->panel_power_state == MDSS_PANEL_POWER_ON)) {
-		if (ret > 0)
+		if (ret > 0 && ret_touch != 1)
 			schedule_delayed_work(&pstatus_data->check_status,
 				msecs_to_jiffies(interval));
 		else

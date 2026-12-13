@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2012-2017,2019 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -29,6 +33,7 @@
 #include "mdss_debug.h"
 #include "mdss_smmu.h"
 #include "mdss_dsi_phy.h"
+#include "disp_ext.h"
 
 #define VSYNC_PERIOD 17
 #define DMA_TX_TIMEOUT 200
@@ -82,6 +87,10 @@ struct mdss_dsi_event {
 static struct mdss_dsi_event dsi_event;
 
 static int dsi_event_thread(void *data);
+
+#ifdef CONFIG_DISP_EXT_DIAG
+int disp_ext_diag_bta_status_check(struct mdss_dsi_ctrl_pdata *ctrl_pdata);
+#endif /* CONFIG_DISP_EXT_DIAG */
 
 void mdss_dsi_ctrl_init(struct device *ctrl_dev,
 			struct mdss_dsi_ctrl_pdata *ctrl)
@@ -856,7 +865,7 @@ static void mdss_dsi_ctl_phy_reset(struct mdss_dsi_ctrl_pdata *ctrl, u32 event)
 			pr_err("%s: Clock lane still in stop state\n",
 					__func__);
 			MDSS_XLOG_TOUT_HANDLER("mdp", "dsi0_ctrl", "dsi0_phy",
-				"dsi1_ctrl", "dsi1_phy", "panic");
+				"dsi1_ctrl", "dsi1_phy");
 		}
 		pr_debug("%s: lane ctrl, ctrl0 = 0x%x, ctrl1 = 0x%x\n",
 			 __func__, ln0, ln1);
@@ -934,7 +943,7 @@ static void mdss_dsi_ctl_phy_reset(struct mdss_dsi_ctrl_pdata *ctrl, u32 event)
 			pr_err("%s: Clock lane still in stop state\n",
 					__func__);
 			MDSS_XLOG_TOUT_HANDLER("mdp", "dsi0_ctrl", "dsi0_phy",
-				"dsi1_ctrl", "dsi1_phy", "panic");
+				"dsi1_ctrl", "dsi1_phy");
 		}
 		pr_debug("%s: lane status = 0x%x\n",
 			 __func__, ln0);
@@ -1746,6 +1755,11 @@ int mdss_dsi_cmds_tx(struct mdss_dsi_ctrl_pdata *ctrl,
 	int len = 0;
 	struct mdss_dsi_ctrl_pdata *mctrl = NULL;
 
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() == -1) {
+		return 1;
+	}
+#endif
 	/*
 	 * Turn on cmd mode in order to transmit the commands.
 	 * For video mode, do not send cmds more than one pixel line,
@@ -1825,6 +1839,11 @@ int mdss_dsi_cmds_rx(struct mdss_dsi_ctrl_pdata *ctrl,
 	char cmd;
 	struct mdss_dsi_ctrl_pdata *mctrl = NULL;
 
+#ifdef CONFIG_DISP_EXT_BOARD
+	if (disp_ext_board_get_panel_detect() == -1) {
+		return 1;
+	}
+#endif
 
 	if (ctrl->panel_data.panel_info.panel_ack_disabled) {
 		pr_err("%s: ACK from Client not supported\n", __func__);
@@ -2733,6 +2752,12 @@ int mdss_dsi_cmdlist_commit(struct mdss_dsi_ctrl_pdata *ctrl, int from_mdp)
 	else
 		ret = mdss_dsi_cmdlist_tx(ctrl, req);
 
+#ifdef CONFIG_DISP_EXT_DIAG
+	if (disp_ext_diag_event_flag_check() & REG_ERR_CHECK) {
+		disp_ext_diag_bta_status_check(ctrl);
+	}
+#endif /* CONFIG_DISP_EXT_DIAG */
+
 	if (req->flags & CMD_REQ_HS_MODE)
 		mdss_dsi_set_tx_power_mode(1, &ctrl->panel_data);
 
@@ -2966,6 +2991,12 @@ bool mdss_dsi_ack_err_status(struct mdss_dsi_ctrl_pdata *ctrl)
 	status = MIPI_INP(base + 0x0068);/* DSI_ACK_ERR_STATUS */
 
 	if (status) {
+#ifdef CONFIG_DISP_EXT_DIAG
+		if (disp_ext_diag_event_flag_check() & IMG_ERR_CHECK)
+			disp_ext_diag_count_err_status(status);
+		if (disp_ext_diag_event_flag_check() & REG_ERR_CHECK)
+			disp_ext_diag_set_ack_err_stat(status);
+#endif /* CONFIG_DISP_EXT_DIAG */
 		MIPI_OUTP(base + 0x0068, status);
 		/* Writing of an extra 0 needed to clear error bits */
 		MIPI_OUTP(base + 0x0068, 0);
@@ -3262,3 +3293,78 @@ irqreturn_t mdss_dsi_isr(int irq, void *ptr)
 
 	return IRQ_HANDLED;
 }
+
+int mdss_dsi_force_recovery(struct mdss_panel_data *pdata)
+{
+	struct mdss_dsi_ctrl_pdata *ctrl = NULL;
+
+	if (pdata == NULL) {
+		pr_err("%s: Invalid input data\n", __func__);
+		return -EINVAL;
+	}
+
+	ctrl = container_of(pdata, struct mdss_dsi_ctrl_pdata,
+				panel_data);
+
+	pr_err("%s: force recovery!!!!\n", __func__);
+
+	mutex_lock(&dsi_mtx);
+
+	mdss_dsi_clk_ctrl(ctrl, ctrl->dsi_clk_handle,
+			  MDSS_DSI_ALL_CLKS,
+			  MDSS_DSI_CLK_ON);
+	mdss_dsi_ctl_phy_reset(ctrl,
+			DSI_EV_DLNx_FIFO_OVERFLOW);
+	mdss_dsi_err_intr_ctrl(ctrl,
+			DSI_INTR_ERROR_MASK, 1);
+	mdss_dsi_clk_ctrl(ctrl, ctrl->dsi_clk_handle,
+			  MDSS_DSI_ALL_CLKS,
+			  MDSS_DSI_CLK_OFF);
+
+	mutex_unlock(&dsi_mtx);
+
+	return 0;
+}
+
+#ifdef CONFIG_DISP_EXT_DIAG
+int disp_ext_diag_bta_status_check(struct mdss_dsi_ctrl_pdata *ctrl_pdata)
+{
+	int ret = 0;
+	unsigned long flag;
+
+	if (ctrl_pdata == NULL) {
+		pr_err("%s: Invalid input data\n", __func__);
+
+		/*
+		 * This should not return error otherwise
+		 * BTA status thread will treat it as dead panel scenario
+		 * and request for blank/unblank
+		 */
+		return 0;
+	}
+
+	pr_debug("%s: Checking BTA status\n", __func__);
+
+	mdss_dsi_clk_ctrl(ctrl_pdata, ctrl_pdata->dsi_clk_handle,
+			  MDSS_DSI_ALL_CLKS, MDSS_DSI_CLK_ON);
+	spin_lock_irqsave(&ctrl_pdata->mdp_lock, flag);
+	reinit_completion(&ctrl_pdata->bta_comp);
+	mdss_dsi_enable_irq(ctrl_pdata, DSI_BTA_TERM);
+	spin_unlock_irqrestore(&ctrl_pdata->mdp_lock, flag);
+	MIPI_OUTP(ctrl_pdata->ctrl_base + 0x098, 0x01); /* trigger  */
+	wmb();
+
+	ret = wait_for_completion_killable_timeout(&ctrl_pdata->bta_comp,
+						DSI_BTA_EVENT_TIMEOUT);
+	if (ret <= 0) {
+		mdss_dsi_disable_irq(ctrl_pdata, DSI_BTA_TERM);
+		pr_err("%s: DSI BTA error: %i\n", __func__, ret);
+	}
+
+	mdss_dsi_clk_ctrl(ctrl_pdata, ctrl_pdata->dsi_clk_handle,
+			  MDSS_DSI_ALL_CLKS, MDSS_DSI_CLK_OFF);
+	pr_debug("%s: BTA done with ret: %d\n", __func__, ret);
+
+	return ret;
+}
+#endif /* CONFIG_DISP_EXT_DIAG */

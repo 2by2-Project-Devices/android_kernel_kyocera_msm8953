@@ -10,6 +10,14 @@
  * GNU General Public License for more details.
  *
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2013 KYOCERA Corporation
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #define pr_fmt(fmt)	"%s: " fmt, __func__
 
@@ -802,7 +810,7 @@ void mdss_mdp_turn_off_time_engine(struct mdss_mdp_ctl *ctl,
 
 	mdp_video_write(ctx, MDSS_MDP_REG_INTF_TIMING_ENGINE_EN, 0);
 	/* wait for at least one VSYNC for proper TG OFF */
-	msleep(sleep_time);
+	usleep_range(sleep_time*1000, sleep_time*1000);
 
 	mdss_iommu_ctrl(0);
 	mdss_mdp_clk_ctrl(MDP_BLOCK_POWER_OFF);
@@ -817,13 +825,14 @@ void mdss_mdp_turn_off_time_engine(struct mdss_mdp_ctl *ctl,
 }
 
 static int mdss_mdp_video_ctx_stop(struct mdss_mdp_ctl *ctl,
-		struct mdss_panel_info *pinfo, struct mdss_mdp_video_ctx *ctx)
+		struct mdss_panel_info *pinfo, struct mdss_mdp_video_ctx *ctx, int inum)
 {
 	int rc = 0;
 	u32 frame_rate = 0;
 
 	mutex_lock(&ctl->offlock);
 	if (ctx->timegen_en) {
+		pr_info("checkpoint: %s: Intf: %d execute OFF sequence START\n", __func__, (inum + MDSS_MDP_INTF0));
 		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_BLANK, NULL,
 			CTL_INTF_EVENT_FLAG_DEFAULT);
 		if (rc == -EBUSY) {
@@ -846,6 +855,7 @@ static int mdss_mdp_video_ctx_stop(struct mdss_mdp_ctl *ctl,
 		WARN(rc, "intf %d timegen off error (%d)\n", ctl->intf_num, rc);
 
 		mdss_bus_bandwidth_ctrl(false);
+		pr_info("checkpoint: %s:  Intf: %d execute OFF sequence END\n", __func__, (inum + MDSS_MDP_INTF0));
 	}
 
 	mdss_mdp_set_intr_callback(MDSS_MDP_IRQ_TYPE_INTF_VSYNC,
@@ -884,7 +894,7 @@ static int mdss_mdp_video_intfs_stop(struct mdss_mdp_ctl *ctl,
 	pr_debug("stop ctl=%d video Intf #%d base=%pK", ctl->num, ctx->intf_num,
 			ctx->base);
 
-	ret = mdss_mdp_video_ctx_stop(ctl, pinfo, ctx);
+	ret = mdss_mdp_video_ctx_stop(ctl, pinfo, ctx, inum);
 	if (ret) {
 		pr_err("mdss_mdp_video_ctx_stop failed for intf: %d",
 				ctx->intf_num);
@@ -902,7 +912,7 @@ static int mdss_mdp_video_intfs_stop(struct mdss_mdp_ctl *ctl,
 		pr_debug("stop ctl=%d video Intf #%d base=%pK", ctl->num,
 				sctx->intf_num, sctx->base);
 
-		ret = mdss_mdp_video_ctx_stop(ctl, pinfo, sctx);
+		ret = mdss_mdp_video_ctx_stop(ctl, pinfo, sctx, inum);
 		if (ret) {
 			pr_err("mdss_mdp_video_ctx_stop failed for intf: %d",
 					sctx->intf_num);
@@ -1486,6 +1496,7 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 	MDSS_XLOG(ctl->num, ctl->underrun_cnt);
 
 	if (!ctx->timegen_en) {
+		pr_info("checkpoint: %s: execute ON sequence START\n", __func__);
 		rc = mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_LINK_READY, NULL,
 			CTL_INTF_EVENT_FLAG_DEFAULT);
 		if (rc) {
@@ -1539,6 +1550,7 @@ static int mdss_mdp_video_display(struct mdss_mdp_ctl *ctl, void *arg)
 		WARN(rc, "intf %d panel on error (%d)\n", ctl->intf_num, rc);
 		mdss_mdp_ctl_intf_event(ctl, MDSS_EVENT_POST_PANEL_ON, NULL,
 			CTL_INTF_EVENT_FLAG_DEFAULT);
+		pr_info("checkpoint: %s: execute ON sequence END\n", __func__);
 	}
 
 	if (mdss_mdp_is_lineptr_supported(ctl))
