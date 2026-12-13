@@ -16,6 +16,10 @@
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ */
 
 #include <linux/signal.h>
 #include <linux/personality.h>
@@ -30,6 +34,7 @@
 #include <linux/init.h>
 #include <linux/sched.h>
 #include <linux/syscalls.h>
+#include <linux/kcjlog.h>
 
 #include <asm/atomic.h>
 #include <asm/barrier.h>
@@ -280,6 +285,8 @@ void die(const char *str, struct pt_regs *regs, int err)
 		str = "Oops - BUG";
 
 	ret = __die(str, err, thread, regs);
+
+	set_smem_crash_info_data_add_reg( regs->pc, regs->pstate, thread->task->comm );
 
 	oops_end(flags, regs, ret);
 }

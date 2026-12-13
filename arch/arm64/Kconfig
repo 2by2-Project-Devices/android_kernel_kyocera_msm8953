@@ -339,6 +339,45 @@ config ARCH_MSM8937
 	  This enables support for the MSM8937 chipset. If you don't
 	  know what to do here, say N
 
+config MACH_KYOCERA_KYT32
+	bool "Kyocera KYT32 board support"
+	depends on ARCH_MSM8937
+	help
+	  Enable the KYT32 board identification, factory settings, key
+	  diagnostics and shared memory log interfaces.
+
+if MACH_KYOCERA_KYT32
+
+config KC_DIAG_CLIENT_LIMIT
+	int "Diag client limit"
+	default 50
+
+config KC_MMC_BLOCK_TIMEOUT_MS
+	int "MMC write timeout in milliseconds"
+	default 30000
+
+config KC_SD_HS_MAX_HZ
+	int "SD high speed and DDR50 clock limit in Hz"
+	default 50000000
+
+config KC_SD_SDR12_MAX_HZ
+	int "SD SDR12 clock limit in Hz"
+	default 25000000
+
+config KC_PERICOM_MAX_CURRENT_MA
+	int "Pericom high current limit in mA"
+	default 3000
+
+config KC_HVDCP_MAX_CURRENT_MA
+	int "HVDCP current limit in mA"
+	default 1800
+
+config KC_TORCH_MAX_LEVEL
+	hex "Torch current register limit"
+	default 0x0F
+
+endif # MACH_KYOCERA_KYT32
+
 config ARCH_MSM8996
 	bool "Enable Support for Qualcomm MSM8996"
 	depends on ARCH_MSM
