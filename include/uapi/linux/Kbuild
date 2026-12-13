@@ -1,3 +1,7 @@
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2016 KYOCERA Corporation
+#
 # UAPI Header export list
 header-y += byteorder/
 header-y += can/
@@ -513,3 +517,4 @@ header-y += android_pmem.h
 header-y += smcinvoke.h
 header-y += bgcom_interface.h
 header-y += habmm.h
+header-y += kaudio_api.h
