@@ -1,4 +1,8 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ */
+/*
  *  linux/drivers/video/fbmem.c
  *
  *  Copyright (C) 1994 Martin Schaller
@@ -34,6 +38,7 @@
 #include <linux/fb.h>
 
 #include <asm/fb.h>
+#include "../../msm/mdss/disp_ext.h"
 
 
     /*
@@ -1114,6 +1119,8 @@ static long do_fb_ioctl(struct fb_info *info, unsigned int cmd,
 		ret = copy_to_user(argp, &var, sizeof(var)) ? -EFAULT : 0;
 		break;
 	case FBIOPUT_VSCREENINFO:
+		if(disp_ext_is_invalid())
+			return 0;
 		if (copy_from_user(&var, argp, sizeof(var)))
 			return -EFAULT;
 		console_lock();
@@ -1152,6 +1159,8 @@ static long do_fb_ioctl(struct fb_info *info, unsigned int cmd,
 		ret = fb_cmap_to_user(&cmap_from, &cmap);
 		break;
 	case FBIOPAN_DISPLAY:
+		if(disp_ext_is_invalid())
+			return 0;
 		if (copy_from_user(&var, argp, sizeof(var)))
 			return -EFAULT;
 		console_lock();
@@ -1207,6 +1216,8 @@ static long do_fb_ioctl(struct fb_info *info, unsigned int cmd,
 		console_unlock();
 		break;
 	case FBIOBLANK:
+		if (disp_ext_is_invalid()&&(arg == FB_BLANK_POWERDOWN))
+			return 0;
 		console_lock();
 		if (!lock_fb_info(info)) {
 			console_unlock();
@@ -1217,6 +1228,14 @@ static long do_fb_ioctl(struct fb_info *info, unsigned int cmd,
 		info->flags &= ~FBINFO_MISC_USEREVENT;
 		unlock_fb_info(info);
 		console_unlock();
+		break;
+	case FBIOPUT_DIAGVALID:
+		pr_info("SET do_fb_ioctl(): fb_dm_flag = OFF -----\n");
+		disp_ext_set_dmflag(0);
+		break;
+	case FBIOPUT_DIAGINVALID:
+		pr_info("SET do_fb_ioctl(): fb_dm_flag = ON -----\n");
+		disp_ext_set_dmflag(1);
 		break;
 	default:
 		fb = info->fbops;
