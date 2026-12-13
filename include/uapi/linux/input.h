@@ -5,6 +5,10 @@
  * under the terms of the GNU General Public License version 2 as published by
  * the Free Software Foundation.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ */
 #ifndef _UAPI_INPUT_H
 #define _UAPI_INPUT_H
 
@@ -161,6 +165,7 @@ struct input_keymap_entry {
 #define EVIOCSSUSPENDBLOCK	_IOW('E', 0x91, int)			/* set suspend block enable */
 
 #define EVIOCSCLOCKID		_IOW('E', 0xa0, int)			/* Set clockid to be used for timestamps */
+#define BTN_EASYWAKE_UP	0x153
 
 /*
  * IDs.

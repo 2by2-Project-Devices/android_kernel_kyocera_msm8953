@@ -9,6 +9,16 @@
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2012 KYOCERA Corporation
+ * (C) 2013 KYOCERA Corporation
+ * (C) 2014 KYOCERA Corporation
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/module.h>
 
@@ -34,8 +44,22 @@
 #include <linux/pinctrl/consumer.h>
 #include <linux/syscore_ops.h>
 
+#include <linux/key_dm_driver.h>
+#include <linux/wakelock.h>
+
+#ifdef DEBUG_KEYLOG_ENABLE
+#define KEY_LOG_PRINT(fmt, ...) printk(KERN_ERR fmt, ##__VA_ARGS__)
+#else
+#define KEY_LOG_PRINT(fmt, ...)
+#endif
+#define KEY_LOG_PRINT_SEND(fmt, ...) printk(KERN_DEBUG fmt, ##__VA_ARGS__)
+
 struct gpio_button_data {
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 	const struct gpio_keys_button *button;
+#else
+	struct gpio_keys_button *button;
+#endif
 	struct input_dev *input;
 	struct timer_list timer;
 	struct work_struct work;
@@ -58,6 +82,33 @@ static struct device *global_dev;
 static struct syscore_ops gpio_keys_syscore_pm_ops;
 
 static void gpio_keys_syscore_resume(void);
+
+struct gpio_keys_chattering_state {
+	unsigned int code;	/* input event code (KEY_*, SW_*) */
+	bool is_on;			/* weather key is on. */
+};
+
+static struct gpio_keys_chattering_state gpio_keys_chattering_data[] = {
+	{
+		KEY_VOLUMEDOWN, false
+	},
+	{
+		KEY_CUSTOM, false
+	},
+	{
+		SW_LID, false
+	},
+};
+
+static struct timer_list volupkey_timer;
+static struct timer_list voldownkey_timer;
+
+#define KDM_INIT_KEYCODE 0xFFFFFFFF
+static int g_kdm_check = 0;
+static int g_kdm_keycode = KDM_INIT_KEYCODE;
+
+static bool smlpress_timer_init = false;
+static bool flip_ctrl_flg = true;
 
 /*
  * SYSFS interface for enabling/disabling keys and switches:
@@ -200,6 +251,13 @@ static ssize_t gpio_keys_attr_show_helper(struct gpio_keys_drvdata *ddata,
 	return ret;
 }
 
+
+void oem_set_flip_enable_flg( bool ctrl )
+{
+	flip_ctrl_flg = ctrl;
+}
+
+
 /**
  * gpio_keys_attr_store_helper() - enable/disable buttons based on given bitmap
  * @ddata: pointer to drvdata
@@ -332,15 +390,217 @@ static struct attribute_group gpio_keys_attr_group = {
 	.attrs = gpio_keys_attrs,
 };
 
+unsigned char key_cmd(unsigned char cmd, int *val)
+{
+	unsigned char ret = 1;
+	KEY_LOG_PRINT("%s:  %d\n", __func__, cmd);
+	switch (cmd) {
+	case KEY_DM_CHECK_COMMAND:
+		KEY_LOG_PRINT("key_cmd check:%x val0:%x val1:%x \n", g_kdm_check, val[0], val[1]);
+		if (val[0]) {
+			g_kdm_check = 1;
+		} else {
+			g_kdm_check = 0;
+		}
+	    ret = 0;
+		break;
+
+	case KEY_DM_KEY_GET_EVENT_COOMAND:
+		KEY_LOG_PRINT("key_cmd code:%x\n", g_kdm_keycode );
+		*val = g_kdm_keycode;
+		g_kdm_keycode = KDM_INIT_KEYCODE;
+	    ret = 0;
+		break;
+
+	default:
+		printk(KERN_ERR "%s:  %d\n", __func__, cmd);
+		break;
+
+	}
+	return ret;
+
+}
+EXPORT_SYMBOL(key_cmd);
+
+void key_set_code(unsigned int code )
+{
+	KEY_LOG_PRINT("key_set_code code:%d \n", code);
+	g_kdm_keycode = code;
+}
+EXPORT_SYMBOL(key_set_code);
+
+static unsigned int gpio_keys_get_chattering_pos(unsigned int code)
+{
+	unsigned int i;
+	unsigned int size;
+
+	size = sizeof(gpio_keys_chattering_data) / sizeof(struct gpio_keys_chattering_state);
+
+	KEY_LOG_PRINT("key off chattering table size=%d \n",size);
+
+	for (i = 0 ; i < size; i++) {
+		if (gpio_keys_chattering_data[i].code == code) {
+			KEY_LOG_PRINT("find keycode=0x%x,table pos=%d\n", code, i);
+			return i;
+		}
+	}
+	KEY_LOG_PRINT("Can't find keycode=0x%x\n", code);
+	return KDM_INIT_KEYCODE;
+}
+
+static void gpio_keys_set_stateon(unsigned int code)
+{
+	unsigned int pos;
+	pos = gpio_keys_get_chattering_pos(code);
+
+	if (pos != KDM_INIT_KEYCODE) {
+		KEY_LOG_PRINT("gpio key 0x%x on\n", code);
+		gpio_keys_chattering_data[pos].is_on = true;
+	} else {
+		KEY_LOG_PRINT("gpio keyon pos invalid\n");
+	}
+}
+
+static void gpio_keys_set_stateoff(unsigned int code)
+{
+	unsigned int pos;
+	pos = gpio_keys_get_chattering_pos(code);
+
+	if (pos != KDM_INIT_KEYCODE) {
+		KEY_LOG_PRINT("gpio key 0x%x off\n", code);
+		gpio_keys_chattering_data[pos].is_on = false;
+	} else {
+		KEY_LOG_PRINT("gpio keyoff pos invalid\n");
+	}
+}
+
+static bool gpio_keys_is_stateon(unsigned int code)
+{
+	unsigned int pos;
+	pos = gpio_keys_get_chattering_pos(code);
+
+	if (pos != KDM_INIT_KEYCODE) {
+		KEY_LOG_PRINT("gpio key0x%x state ", code);
+		if (gpio_keys_chattering_data[pos].is_on == true) {
+			KEY_LOG_PRINT("on\n");
+			return true;
+		} else {
+			KEY_LOG_PRINT("off\n");
+			return false;
+		}
+	}
+
+	KEY_LOG_PRINT("gpio keystate pos invalid\n");
+	return false;
+}
+
+static struct _volkey_stat {
+	bool ignore;
+	bool state;
+} volkey_stat[2];
+
+static spinlock_t volkey_stat_lock;
+
+bool gpio_keys_smlpress_check(unsigned int code, bool state)
+{
+	int rp_code;
+	int vs_code;
+	unsigned long flags;
+	bool rp_state;
+	bool vs_state;
+
+	if(smlpress_timer_init != true) {
+		KEY_LOG_PRINT("Not init smlpress timer.\n");
+		return false;
+	}
+
+	if(KEY_VOLUMEUP != code
+	&& KEY_VOLUMEDOWN != code) {
+		KEY_LOG_PRINT("non vol key.\n");
+		return false;
+	}
+
+	if(KEY_VOLUMEUP == code) {
+		rp_code = 0;
+		vs_code = 1;
+	} else {
+		rp_code = 1;
+		vs_code = 0;
+	}
+
+	spin_lock_irqsave(&volkey_stat_lock, flags);
+
+	if(true == volkey_stat[rp_code].ignore) {
+		KEY_LOG_PRINT("[%d]key ignored.\n", rp_code);
+		spin_unlock_irqrestore(&volkey_stat_lock, flags);
+		return true;
+	}
+
+	volkey_stat[rp_code].state = state;
+
+	rp_state = volkey_stat[rp_code].state;
+	vs_state = volkey_stat[vs_code].state;
+
+	if(0 == volkey_stat[rp_code].state
+	&& 0 == volkey_stat[vs_code].state) {
+		volkey_stat[rp_code].ignore = false;
+		volkey_stat[vs_code].ignore = false;
+	}
+
+	spin_unlock_irqrestore(&volkey_stat_lock, flags);
+
+	if(rp_state != vs_state) {
+		if(KEY_VOLUMEUP == code)
+			mod_timer(&volupkey_timer, jiffies + msecs_to_jiffies(40));
+		else
+			mod_timer(&voldownkey_timer, jiffies + msecs_to_jiffies(40));
+	} else {
+		if(KEY_VOLUMEUP == code)
+			del_timer_sync(&volupkey_timer);
+		else
+			del_timer_sync(&voldownkey_timer);
+	}
+
+	return false;
+}
+static void volkey_smlpress_timer(unsigned long _data)
+{
+	struct _volkey_stat *data = (struct _volkey_stat *)_data;
+	unsigned long flags;
+
+	spin_lock_irqsave(&volkey_stat_lock, flags);
+	if(data[0].state != data[1].state) {
+		if(false == data[0].state) {
+			KEY_LOG_PRINT("ignored vol up key.\n");
+			data[0].ignore = true;
+		} else {
+			KEY_LOG_PRINT("ignored vol dn key.\n");
+			data[1].ignore = true;
+		}
+	} else {
+		data[0].ignore =false;
+		data[1].ignore =false;
+	}
+	spin_unlock_irqrestore(&volkey_stat_lock, flags);
+}
+
+struct wake_lock gpio_wake_lock;
+
 static void gpio_keys_gpio_report_event(struct gpio_button_data *bdata)
 {
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 	const struct gpio_keys_button *button = bdata->button;
+#else
+	struct gpio_keys_button *button = bdata->button;
+	bool is_on;
+#endif
 	struct input_dev *input = bdata->input;
 	unsigned int type = button->type ?: EV_KEY;
 	int state;
 
 	state = (__gpio_get_value(button->gpio) ? 1 : 0) ^ button->active_low;
 
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 	if (type == EV_ABS) {
 		if (state)
 			input_event(input, type, button->code, button->value);
@@ -348,6 +608,64 @@ static void gpio_keys_gpio_report_event(struct gpio_button_data *bdata)
 		input_event(input, type, button->code, !!state);
 	}
 	input_sync(input);
+#else
+		if(gpio_keys_smlpress_check(button->code, !!state)) return;
+
+		KEY_LOG_PRINT("gpio_keys type:%x code:%x state:%x \n", type, button->code, state);
+		if (state) {
+			KEY_LOG_PRINT("gpio_keys on_cnt:%d off_cnt:%d \n", button->on_cnt, button->off_cnt);
+			button->off_cnt = button->off_chattering_num;
+			if (button->on_cnt) {
+				KEY_LOG_PRINT("gpio_keys on_cnt-- \n");
+				button->on_cnt--;
+				mod_timer(&bdata->timer,
+						jiffies + msecs_to_jiffies(bdata->timer_debounce));
+			}
+			else {
+				KEY_LOG_PRINT("gpio_keys set on \n");
+				button->on_cnt = button->on_chattering_num;
+				is_on = gpio_keys_is_stateon(button->code);
+				gpio_keys_set_stateon(button->code);
+				if (g_kdm_check) {
+					key_set_code(button->code);
+				}
+				else if (!is_on) {
+					KEY_LOG_PRINT_SEND("code:%x send on event \n", button->code);
+					wake_lock_timeout(&gpio_wake_lock,HZ);
+					if (flip_ctrl_flg != false || type != EV_SW) { /* KC */
+						input_event(input, type, button->code, !!state);
+						input_sync(input);
+					}
+				}
+			}
+		} else {
+			KEY_LOG_PRINT("gpio_keys on_cnt:%d off_cnt:%d \n", button->on_cnt, button->off_cnt);
+			button->on_cnt = button->on_chattering_num;
+			if (button->off_cnt){
+				KEY_LOG_PRINT("gpio_keys off_cnt-- \n");
+				button->off_cnt--;
+				mod_timer(&bdata->timer,
+						jiffies + msecs_to_jiffies(bdata->timer_debounce));
+			}
+			else{
+				KEY_LOG_PRINT("gpio_keys set off \n");
+				button->off_cnt = button->off_chattering_num;
+			is_on = gpio_keys_is_stateon(button->code);
+			gpio_keys_set_stateoff(button->code);
+				if (g_kdm_check) {
+					KEY_LOG_PRINT("release not key_set_code \n");
+				}
+				else if (is_on) {
+					KEY_LOG_PRINT_SEND("code:%x send off event \n", button->code);
+					wake_lock_timeout(&gpio_wake_lock,HZ);
+					if (flip_ctrl_flg != false || type != EV_SW) { /* KC */
+						input_event(input, type, button->code, !!state);
+						input_sync(input);
+					}
+				}
+			}
+	}
+#endif
 }
 
 static void gpio_keys_gpio_work_func(struct work_struct *work)
@@ -448,7 +766,11 @@ static void gpio_keys_quiesce_key(void *data)
 static int gpio_keys_setup_key(struct platform_device *pdev,
 				struct input_dev *input,
 				struct gpio_button_data *bdata,
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 				const struct gpio_keys_button *button)
+#else
+				struct gpio_keys_button *button)
+#endif
 {
 	const char *desc = button->desc ? button->desc : "gpio_keys";
 	struct device *dev = &pdev->dev;
@@ -705,6 +1027,22 @@ gpio_keys_get_devtree_pdata(struct device *dev)
 		if (of_property_read_u32(pp, "debounce-interval",
 					&button->debounce_interval))
 			button->debounce_interval = 5;
+
+		if (of_property_read_u32(pp, "on_chattering_num",
+					&button->on_chattering_num)){
+			button->on_chattering_num = 1;
+		}
+		button->on_cnt = button->on_chattering_num;
+
+		KEY_LOG_PRINT("code:%d reg on_chattering_num:%d on_cnt:%d \n", button->code, button->on_chattering_num, button->on_cnt);
+
+		if (of_property_read_u32(pp, "off_chattering_num",
+					&button->off_chattering_num)){
+			button->off_chattering_num = 0;
+		}
+		button->off_cnt = button->off_chattering_num;
+
+		KEY_LOG_PRINT("code:%d reg off_chattering_num:%d off_cnt:%d \n", button->code, button->off_chattering_num, button->off_cnt);
 	}
 
 	if (pdata->nbuttons == 0)
@@ -732,13 +1070,21 @@ gpio_keys_get_devtree_pdata(struct device *dev)
 static int gpio_keys_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 	const struct gpio_keys_platform_data *pdata = dev_get_platdata(dev);
+#else
+    struct gpio_keys_platform_data *pdata = dev_get_platdata(dev);
+#endif
 	struct gpio_keys_drvdata *ddata;
 	struct input_dev *input;
 	size_t size;
 	int i, error;
 	int wakeup = 0;
 	struct pinctrl_state *set_state;
+
+	wake_lock_init(&gpio_wake_lock,WAKE_LOCK_SUSPEND,"gpio_keys_wake_lock");
+
+	spin_lock_init(&volkey_stat_lock);
 
 	if (!pdata) {
 		pdata = gpio_keys_get_devtree_pdata(dev);
@@ -802,7 +1148,11 @@ static int gpio_keys_probe(struct platform_device *pdev)
 	}
 
 	for (i = 0; i < pdata->nbuttons; i++) {
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 		const struct gpio_keys_button *button = &pdata->buttons[i];
+#else
+		struct gpio_keys_button *button = &pdata->buttons[i];
+#endif
 		struct gpio_button_data *bdata = &ddata->data[i];
 
 		error = gpio_keys_setup_key(pdev, input, bdata, button);
@@ -812,6 +1162,12 @@ static int gpio_keys_probe(struct platform_device *pdev)
 		if (button->wakeup)
 			wakeup = 1;
 	}
+
+	setup_timer(&volupkey_timer,
+		volkey_smlpress_timer, (unsigned long)&volkey_stat);
+	setup_timer(&voldownkey_timer,
+		volkey_smlpress_timer, (unsigned long)&volkey_stat);
+	smlpress_timer_init = true;
 
 	error = sysfs_create_group(&pdev->dev.kobj, &gpio_keys_attr_group);
 	if (error) {
@@ -859,6 +1215,8 @@ static int gpio_keys_remove(struct platform_device *pdev)
 	unregister_syscore_ops(&gpio_keys_syscore_pm_ops);
 
 	device_init_wakeup(&pdev->dev, 0);
+
+	wake_lock_destroy(&gpio_wake_lock);
 
 	return 0;
 }
@@ -917,7 +1275,16 @@ static int gpio_keys_suspend(struct device *dev)
 		for (i = 0; i < ddata->pdata->nbuttons; i++) {
 			struct gpio_button_data *bdata = &ddata->data[i];
 			if (bdata->button->wakeup)
-				enable_irq_wake(bdata->irq);
+			{
+				if (flip_ctrl_flg != false || bdata->button->type != EV_SW)
+				{
+					enable_irq_wake(bdata->irq);
+				}
+				else
+				{
+					disable_irq_wake(bdata->irq);
+				}
+			}
 		}
 	} else {
 		mutex_lock(&input->mutex);

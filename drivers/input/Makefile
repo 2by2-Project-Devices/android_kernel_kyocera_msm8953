@@ -1,4 +1,8 @@
 #
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2018 KYOCERA Corporation
+#
+#
 # Makefile for the input core drivers.
 #
 
@@ -29,3 +33,11 @@ obj-$(CONFIG_INPUT_KEYRESET)	+= keyreset.o
 obj-$(CONFIG_INPUT_KEYCOMBO)	+= keycombo.o
 obj-$(CONFIG_SENSORS_HALL)	+= hall_sensor.o
 obj-y	+= sensors/smi130/
+
+obj-$(CONFIG_LOGCAPTURE)	+= logcapture/
+
+ifeq ($(CONFIG_KC_DEBUGTOOL),y)
+    ifeq ($(CONFIG_INPUT), y)
+        CFLAGS_input.o += -DKC_BATTERY_LOG_ENABLED
+    endif
+endif

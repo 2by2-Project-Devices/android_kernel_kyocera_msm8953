@@ -9,6 +9,11 @@
  * under the terms of the GNU General Public License version 2 as published by
  * the Free Software Foundation.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #define pr_fmt(fmt) KBUILD_BASENAME ": " fmt
 
@@ -28,6 +33,8 @@
 #include <linux/mutex.h>
 #include <linux/rcupdate.h>
 #include "input-compat.h"
+#include "logcapture/logcapture.h"
+#include <linux/kcblog.h>
 
 MODULE_AUTHOR("Vojtech Pavlik <vojtech@suse.cz>");
 MODULE_DESCRIPTION("Input core");
@@ -284,6 +291,8 @@ static int input_get_disposition(struct input_dev *dev,
 	case EV_KEY:
 		if (is_event_supported(code, dev->keybit, KEY_MAX)) {
 
+			check_logcapture(dev,code,value);
+			if (value==0) KCBLOG("input","key=%d", code);
 			/* auto-repeat bypasses state updates */
 			if (value == 2) {
 				disposition = INPUT_PASS_TO_HANDLERS;
@@ -675,6 +684,12 @@ static void input_dev_release_keys(struct input_dev *dev)
 
 	if (is_event_supported(EV_KEY, dev->evbit, EV_MAX)) {
 		for_each_set_bit(code, dev->key, KEY_CNT) {
+#ifdef CONFIG_KYOCERA_MSND
+			if(code == KEY_MEDIA)
+			{
+				continue;
+			}
+#endif
 			input_pass_event(dev, EV_KEY, code, 0);
 			need_sync = true;
 		}
@@ -2424,6 +2439,8 @@ static int __init input_init(void)
 		goto fail2;
 	}
 
+	logcapture_init();
+
 	return 0;
 
  fail2:	input_proc_exit();
@@ -2433,6 +2450,7 @@ static int __init input_init(void)
 
 static void __exit input_exit(void)
 {
+	logcapture_exit();
 	input_proc_exit();
 	unregister_chrdev_region(MKDEV(INPUT_MAJOR, 0),
 				 INPUT_MAX_CHAR_DEVICES);

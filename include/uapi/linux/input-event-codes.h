@@ -12,6 +12,10 @@
  * under the terms of the GNU General Public License version 2 as published by
  * the Free Software Foundation.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 #ifndef _UAPI_INPUT_EVENT_CODES_H
 #define _UAPI_INPUT_EVENT_CODES_H
 
@@ -273,6 +277,8 @@
 #define KEY_F22			192
 #define KEY_F23			193
 #define KEY_F24			194
+
+#define KEY_CUSTOM		199
 
 #define KEY_PLAYCD		200
 #define KEY_PAUSECD		201

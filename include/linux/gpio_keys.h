@@ -1,5 +1,14 @@
 #ifndef _GPIO_KEYS_H
 #define _GPIO_KEYS_H
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2012 KYOCERA Corporation
+ * (C) 2013 KYOCERA Corporation
+ * (C) 2014 KYOCERA Corporation
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
 
 #define GPIO_KEYS_DEV_NAME "gpio-keys"
 
@@ -31,6 +40,10 @@ struct gpio_keys_button {
 	bool can_disable;
 	int value;
 	unsigned int irq;
+	unsigned int on_chattering_num;
+	unsigned int off_chattering_num;
+	unsigned int on_cnt;
+	unsigned int off_cnt;
 };
 
 /**
@@ -54,5 +67,8 @@ struct gpio_keys_platform_data {
 	const char *name;		/* input device name */
 	bool use_syscore;
 };
+
+bool gpio_keys_smlpress_check(unsigned int code, bool state);
+void oem_set_flip_enable_flg( bool ctrl );
 
 #endif

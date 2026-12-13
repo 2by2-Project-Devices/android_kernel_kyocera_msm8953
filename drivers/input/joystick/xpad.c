@@ -74,6 +74,11 @@
  *
  * Later changes can be tracked in SCM.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/kernel.h>
 #include <linux/slab.h>
@@ -1210,6 +1215,10 @@ static int xpad_probe(struct usb_interface *intf, const struct usb_device_id *id
 		    (le16_to_cpu(udev->descriptor.idProduct) == xpad_device[i].idProduct))
 			break;
 	}
+
+	/* XTYPE_UNKNOWN is not supported */
+	if (xpad_device[i].xtype == XTYPE_UNKNOWN)
+		return -ENODEV;
 
 	xpad = kzalloc(sizeof(struct usb_xpad), GFP_KERNEL);
 	if (!xpad)
