@@ -9,6 +9,10 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ */
 
 #include <linux/module.h>
 #include <linux/firmware.h>
@@ -251,6 +255,7 @@ static struct notifier_block wnb = {
 };
 
 #define NVBIN_FILE "wlan/prima/WCNSS_qcom_wlan_nv.bin"
+#define NVBIN_FILE_DEFAULT "wlan/prima/WCNSS_qcom_wlan_nv_def.bin"
 
 /* On SMD channel 4K of maximum data can be transferred, including message
  * header, so NV fragment size as next multiple of 1Kb is 3Kb.
@@ -2387,9 +2392,14 @@ static void wcnss_nvbin_dnld(void)
 	ret = request_firmware(&nv, NVBIN_FILE, dev);
 
 	if (ret || !nv || !nv->data || !nv->size) {
-		pr_err("wcnss: %s: request_firmware failed for %s (ret = %d)\n",
-			__func__, NVBIN_FILE, ret);
-		goto out;
+		pr_err("wcnss: wcnss_nvbin_dnld_req: request_firmware failed for %s. try %s\n",
+			NVBIN_FILE, NVBIN_FILE_DEFAULT);
+		ret = request_firmware(&nv, NVBIN_FILE_DEFAULT, dev);
+		if (ret || !nv || !nv->data || !nv->size) {
+			pr_err("wcnss: wcnss_nvbin_dnld_req: request_firmware failed for %s\n",
+				NVBIN_FILE_DEFAULT);
+			goto out;
+		}
 	}
 
 	/* First 4 bytes in nv blob is validity bitmap.
