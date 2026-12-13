@@ -25,6 +25,16 @@
    I2C ACPI code Copyright (C) 2014 Intel Corp
    Author: Lan Tianyu <tianyu.lan@intel.com>
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2012 KYOCERA Corporation
+ * (C) 2013 KYOCERA Corporation
+ * (C) 2014 KYOCERA Corporation
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -55,6 +65,21 @@
 #define CREATE_TRACE_POINTS
 #include <trace/events/i2c.h>
 
+#include <linux/gpio.h>
+#include <linux/wakelock.h>
+
+#define GPIO_I2C_PROX_SDA      6
+#define GPIO_I2C_PROX_SCL      7
+#define GPIO_I2C_TP_SDA        10
+#define GPIO_I2C_TP_SCL        11
+#define GPIO_I2C_PRIM_SDA      14
+#define GPIO_I2C_PRIM_SCL      15
+#define GPIO_NUM_OFFSET        0
+
+#define MSM_8937_BLSP1_QUP2_I2C_BUS_ID   2
+#define MSM_8937_BLSP1_QUP3_I2C_BUS_ID   3
+#define MSM_8937_BLSP1_QUP4_I2C_BUS_ID   4
+
 /* core_lock protects i2c_adapter_idr, and guarantees
    that device detection, deletion of detected devices, and attach_adapter
    calls are serialized */
@@ -63,6 +88,8 @@ static DEFINE_IDR(i2c_adapter_idr);
 
 static struct device_type i2c_client_type;
 static int i2c_detect(struct i2c_adapter *adapter, struct i2c_driver *driver);
+
+struct wake_lock i2c_wake_lock;
 
 static struct static_key i2c_trace_msg = STATIC_KEY_INIT_FALSE;
 
@@ -1328,6 +1355,49 @@ struct device_type i2c_adapter_type = {
 };
 EXPORT_SYMBOL_GPL(i2c_adapter_type);
 
+void i2c_reset_device(struct i2c_adapter *adap, bool init_flg)
+{
+	int scl;
+	int sda;
+
+	switch (adap->nr) {
+	case MSM_8937_BLSP1_QUP2_I2C_BUS_ID:
+		scl = GPIO_I2C_PROX_SCL;
+		sda = GPIO_I2C_PROX_SDA;
+		break;
+	case MSM_8937_BLSP1_QUP3_I2C_BUS_ID:
+		scl = GPIO_I2C_TP_SCL;
+		sda = GPIO_I2C_TP_SDA;
+		break;
+	case MSM_8937_BLSP1_QUP4_I2C_BUS_ID:
+		scl = GPIO_I2C_PRIM_SCL;
+		sda = GPIO_I2C_PRIM_SDA;
+		break;
+	default:
+		dev_err(&adap->dev, "%s : unknown BusID = %d\n", __func__, adap->nr);
+		return;
+	}
+
+	dev_err(&adap->dev, "%s : [SCL] gpio No=%d, [SDA] gpioNo=%d\n", __func__, scl, sda);
+
+	adap->algo->compulsory_reset(adap, init_flg);
+}
+
+int i2c_pinctrl_set_default(struct i2c_adapter *adap)
+{
+	return adap->algo->pinctrl_set_default(adap);
+}
+
+int i2c_pinctrl_set_active(struct i2c_adapter *adap)
+{
+	return adap->algo->pinctrl_set_active(adap);
+}
+
+int i2c_pinctrl_set_sleep(struct i2c_adapter *adap)
+{
+	return adap->algo->pinctrl_set_sleep(adap);
+}
+
 /**
  * i2c_verify_adapter - return parameter as i2c_adapter or NULL
  * @dev: device, probably from some driver model iterator
@@ -1948,6 +2018,8 @@ static int __init i2c_init(void)
 {
 	int retval;
 
+	wake_lock_init(&i2c_wake_lock,WAKE_LOCK_SUSPEND,"i2c_wake_lock");
+
 	retval = bus_register(&i2c_bus_type);
 	if (retval)
 		return retval;
@@ -2027,6 +2099,12 @@ int __i2c_transfer(struct i2c_adapter *adap, struct i2c_msg *msgs, int num)
 	orig_jiffies = jiffies;
 	for (ret = 0, try = 0; try <= adap->retries; try++) {
 		ret = adap->algo->master_xfer(adap, msgs, num);
+		if (ret < 0){
+			dev_err(&adap->dev, "%s : i2c_reset_device BusID = %d\n", __func__, adap->nr);
+			wake_lock(&i2c_wake_lock);
+			i2c_reset_device(adap, false);
+			wake_unlock(&i2c_wake_lock);
+		}
 		if (ret != -EAGAIN)
 			break;
 		if (time_after(jiffies, orig_jiffies + adap->timeout))
