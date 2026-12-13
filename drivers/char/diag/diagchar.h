@@ -26,7 +26,11 @@
 #include <asm/atomic.h>
 #include "diagfwd_bridge.h"
 
+#ifdef CONFIG_KC_DIAG_CLIENT_LIMIT
+#define THRESHOLD_CLIENT_LIMIT	CONFIG_KC_DIAG_CLIENT_LIMIT
+#else
 #define THRESHOLD_CLIENT_LIMIT	50
+#endif
 
 /* Size of the USB buffers used for read and write*/
 #define USB_MAX_OUT_BUF 4096

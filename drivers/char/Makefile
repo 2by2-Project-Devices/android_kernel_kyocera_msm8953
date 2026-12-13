@@ -1,3 +1,8 @@
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2015 KYOCERA Corporation
+# (C) 2016 KYOCERA Corporation
+# (C) 2017 KYOCERA Corporation
+# (C) 2018 KYOCERA Corporation
 #
 # Makefile for the kernel character device drivers.
 #
@@ -69,3 +74,6 @@ obj-$(CONFIG_MSM_ADSPRPC)       += adsprpc_compat.o
 endif
 obj-$(CONFIG_MSM_MDSP_TS)       += smd_ts.o
 obj-$(CONFIG_MSM_RDBG)		+= rdbg.o
+
+obj-$(CONFIG_MACH_KYOCERA_KYT32) += key_dm_driver.o
+obj-$(CONFIG_CDEV_DNAND)	+= dnand/
