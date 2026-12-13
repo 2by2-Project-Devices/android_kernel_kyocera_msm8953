@@ -1,4 +1,10 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
+/*
  *  Universal power supply monitor class
  *
  *  Copyright © 2007  Anton Vorontsov <cbou@mail.ru>
@@ -117,6 +123,13 @@ enum {
 	POWER_SUPPLY_PL_USBMID_USBMID,
 };
 
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+enum {
+	POWER_SUPPLY_OEM_BATT_CARE_DISABLE = 0,
+	POWER_SUPPLY_OEM_BATT_CARE_ENABLE = 1,
+};
+#endif
+
 enum power_supply_property {
 	/* Properties of type `int' */
 	POWER_SUPPLY_PROP_STATUS = 0,
@@ -184,6 +197,18 @@ enum power_supply_property {
 	POWER_SUPPLY_PROP_SCOPE,
 	POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT,
 	POWER_SUPPLY_PROP_CALIBRATE,
+	/* OEM added of type `int' */
+#ifdef CONFIG_OEM_HKADC
+	POWER_SUPPLY_PROP_OEM_CAMERA_THERM,
+	POWER_SUPPLY_PROP_OEM_SUBSTRATE_THERM,
+	POWER_SUPPLY_PROP_OEM_USB_THERM,
+	POWER_SUPPLY_PROP_OEM_PA_THERM,
+	POWER_SUPPLY_PROP_OEM_XO_THERM,
+#endif
+#ifdef CONFIG_OEM_BMS
+	POWER_SUPPLY_PROP_OEM_BMS_BATT_STATUS,
+	POWER_SUPPLY_PROP_OEM_BMS_FACT_SETTING,
+#endif
 	/* Local extensions */
 	POWER_SUPPLY_PROP_USB_HC,
 	POWER_SUPPLY_PROP_USB_OTG,
@@ -260,6 +285,14 @@ enum power_supply_property {
 	POWER_SUPPLY_PROP_CONNECTOR_HEALTH,
 	POWER_SUPPLY_PROP_HW_CURRENT_MAX,
 	POWER_SUPPLY_PROP_REAL_TYPE,
+	POWER_SUPPLY_PROP_OEM_CHARGING_ENABLED,
+	POWER_SUPPLY_PROP_OEM_THERMAL_LEVELS,
+	POWER_SUPPLY_PROP_OEM_OTG_ILIMIT_MIN_ENABLE,
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	POWER_SUPPLY_PROP_BATTERY_CARE_MODE,
+	POWER_SUPPLY_PROP_BATTERY_CARE_STATUS,
+	POWER_SUPPLY_PROP_BATTERY_CARE_NOTIFICATION,
+#endif
 	/* Local extensions of type int64_t */
 	POWER_SUPPLY_PROP_CHARGE_COUNTER_EXT,
 	/* Properties of type `const char *' */
@@ -290,6 +323,9 @@ enum power_supply_type {
 	POWER_SUPPLY_TYPE_TYPEC,	/* Type-C */
 	POWER_SUPPLY_TYPE_UFP,		/* Type-C UFP */
 	POWER_SUPPLY_TYPE_DFP,		/* TYpe-C DFP */
+#ifdef CONFIG_OEM_HKADC
+	POWER_SUPPLY_TYPE_HKADC,    /* OEM HKADC */
+#endif
 };
 
 /* Indicates USB Type-C CC connection status */

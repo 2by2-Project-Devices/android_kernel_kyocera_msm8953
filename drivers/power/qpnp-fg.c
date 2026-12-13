@@ -1,3 +1,9 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2014-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -35,6 +41,8 @@
 #include <linux/string_helpers.h>
 #include <linux/alarmtimer.h>
 #include <linux/qpnp/qpnp-revid.h>
+
+#include <soc/qcom/oem_fact.h>
 
 /* Register offsets */
 
@@ -433,6 +441,14 @@ struct fg_wakeup_source {
 	unsigned long		enabled;
 };
 
+
+/*-------*/
+#ifdef CONFIG_OEM_BMS
+static int oem_is_factory_setting(void);
+#endif
+/*-------*/
+
+
 static void fg_stay_awake(struct fg_wakeup_source *source)
 {
 	if (!__test_and_set_bit(0, &source->enabled)) {
@@ -638,6 +654,20 @@ struct fg_chip {
 	bool			batt_info_restore;
 	bool			*batt_range_ocv;
 	int			*batt_range_pct;
+#ifdef CONFIG_OEM_BMS
+	struct delayed_work	oem_release_of_full_work;
+	int oem_cool_hysteresis;
+	int oem_warm_hysteresis;
+	struct delayed_work	oem_release_of_lowtemp_work;
+	struct delayed_work	oem_lowtemp_capacity_work;
+	bool oem_lowtemp_flag;
+#endif
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	struct delayed_work	oem_change_delay_work;
+	int oem_soc_cutoff_aged;
+	bool batt_care_flag;
+	bool batt_care_change_delay_flag;
+#endif
 };
 
 /* FG_MEMIF DEBUGFS structures */
@@ -707,6 +737,28 @@ static char *fg_supplicants[] = {
 	"bcl",
 	"fg_adc"
 };
+
+/*-------*/
+#ifdef CONFIG_OEM_BMS
+#define OEM_SHUTDOWN_CAPACITY	0
+#define OEM_FAKE_CAPACITY		1
+
+static void oem_fg_jeita_soft_lim_config(struct fg_chip *chip);
+static void oem_fg_full_soc_configure(struct fg_chip *chip);
+static int oem_bms_get_deterioration_status(struct fg_chip *chip);
+static void oem_soft_hysteresis_config(struct fg_chip *chip);
+static void oem_batt_temp_check(struct fg_chip *chip);
+#endif
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+static int oem_get_batt_care_status(struct fg_chip *chip);
+static int oem_batt_care_soc_write(struct fg_chip *chip);
+static void oem_batt_care_soc_check(struct fg_chip *chip);
+#endif
+/*-------*/
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+static bool is_charger_available(struct fg_chip *chip);
+#endif
 
 #define DEBUG_PRINT_BUFFER_SIZE 64
 static void fill_string(char *str, size_t str_len, u8 *buf, int buf_len)
@@ -2025,11 +2077,12 @@ static void fg_handle_battery_insertion(struct fg_chip *chip)
 	schedule_delayed_work(&chip->update_sram_data, msecs_to_jiffies(0));
 }
 
-
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 static int soc_to_setpoint(int soc)
 {
 	return DIV_ROUND_CLOSEST(soc * 255, 100);
 }
+#endif
 
 static void batt_to_setpoint_adc(int vbatt_mv, u8 *data)
 {
@@ -2242,12 +2295,23 @@ static int get_monotonic_soc_raw(struct fg_chip *chip)
 #define MISSING_CAPACITY	100
 #define FULL_CAPACITY		100
 #define FULL_SOC_RAW		0xFF
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+#define BATT_CARE_MODE_SOC	85
+#endif
 static int get_prop_capacity(struct fg_chip *chip)
 {
 	int msoc, rc;
 	bool vbatt_low_sts;
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	int result_soc;
+	int batt_care_status = oem_get_batt_care_status(chip);
+#endif
 
 	if (chip->use_last_soc && chip->last_soc) {
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+		if (chip->last_soc == FULL_SOC_RAW && batt_care_status)
+			return BATT_CARE_MODE_SOC;
+#endif
 		if (chip->last_soc == FULL_SOC_RAW)
 			return FULL_CAPACITY;
 		return DIV_ROUND_CLOSEST((chip->last_soc - 1) *
@@ -2261,6 +2325,10 @@ static int get_prop_capacity(struct fg_chip *chip)
 	if (!chip->profile_loaded && !chip->use_otp_profile)
 		return DEFAULT_CAPACITY;
 
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	if (chip->charge_full && (batt_care_status || chip->batt_care_flag))
+		return BATT_CARE_MODE_SOC;
+#endif
 	if (chip->charge_full)
 		return FULL_CAPACITY;
 
@@ -2290,9 +2358,25 @@ static int get_prop_capacity(struct fg_chip *chip)
 		} else {
 			return EMPTY_CAPACITY;
 		}
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	} else if (msoc == FULL_SOC_RAW && batt_care_status) {
+		return BATT_CARE_MODE_SOC;
+#endif
 	} else if (msoc == FULL_SOC_RAW) {
 		return FULL_CAPACITY;
 	}
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	result_soc = DIV_ROUND_CLOSEST((msoc - 1) * (FULL_CAPACITY - 2), FULL_SOC_RAW - 2) + 1;
+
+	if (batt_care_status && (chip->charge_full || result_soc >= BATT_CARE_MODE_SOC)) {
+		return BATT_CARE_MODE_SOC;
+	}
+
+	if (chip->batt_care_change_delay_flag && result_soc >= BATT_CARE_MODE_SOC) {
+		return BATT_CARE_MODE_SOC;
+	}
+#endif
 
 	return DIV_ROUND_CLOSEST((msoc - 1) * (FULL_CAPACITY - 2),
 			FULL_SOC_RAW - 2) + 1;
@@ -3287,6 +3371,10 @@ static int estimate_battery_age(struct fg_chip *chip, int *actual_capacity)
 	soc_cutoff_new = lookup_soc_for_ocv(chip, ocv_cutoff_new);
 	soc_cutoff_aged = lookup_soc_for_ocv(chip, ocv_cutoff_aged);
 
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	chip->oem_soc_cutoff_aged = soc_cutoff_aged;
+#endif
+
 	if (fg_debug_mask & FG_AGING)
 		pr_info("aged soc = %d, new soc = %d\n",
 				soc_cutoff_aged, soc_cutoff_new);
@@ -4034,12 +4122,19 @@ static void status_change_work(struct work_struct *work)
 	}
 
 	if (chip->status == POWER_SUPPLY_STATUS_FULL) {
-		if (capacity >= 99 && chip->hold_soc_while_full
-				&& chip->health == POWER_SUPPLY_HEALTH_GOOD) {
+		if (chip->hold_soc_while_full) {
 			if (fg_debug_mask & FG_STATUS)
 				pr_info("holding soc at 100\n");
+#ifdef CONFIG_OEM_BMS
+			cancel_delayed_work_sync(&chip->oem_release_of_full_work);
+#endif
+#ifdef CONFIG_OEM_BMS
+			if(!chip->charge_full)
+				oem_fg_full_soc_configure(chip);
+#endif
 			chip->charge_full = true;
-		} else if (fg_debug_mask & FG_STATUS) {
+		}
+		if (fg_debug_mask & FG_STATUS) {
 			pr_info("terminated charging at %d/0x%02x\n",
 					capacity, get_monotonic_soc_raw(chip));
 		}
@@ -4075,6 +4170,12 @@ static void status_change_work(struct work_struct *work)
 			chip->full_soc_irq_enabled = false;
 		}
 	}
+#ifdef CONFIG_OEM_BMS
+	if (chip->status != POWER_SUPPLY_STATUS_FULL && chip->charge_full) {
+		pr_info("call charge_full_work \n");
+		schedule_work(&chip->charge_full_work);
+	}
+#endif
 	fg_cap_learning_check(chip);
 	schedule_work(&chip->update_esr_work);
 
@@ -4253,6 +4354,9 @@ static void fg_hysteresis_config(struct fg_chip *chip)
 				hard_cold,
 				hard_cold - chip->cold_hysteresis);
 	}
+#ifdef CONFIG_OEM_BMS
+	oem_soft_hysteresis_config(chip);
+#endif
 }
 
 #define BATT_INFO_STS(base)	(base + 0x09)
@@ -4570,6 +4674,10 @@ static enum power_supply_property fg_power_props[] = {
 	POWER_SUPPLY_PROP_ENABLE_JEITA_DETECTION,
 	POWER_SUPPLY_PROP_BATTERY_INFO,
 	POWER_SUPPLY_PROP_BATTERY_INFO_ID,
+#ifdef CONFIG_OEM_BMS
+	POWER_SUPPLY_PROP_OEM_BMS_BATT_STATUS,
+	POWER_SUPPLY_PROP_OEM_BMS_FACT_SETTING,
+#endif
 };
 
 static int fg_power_get_property(struct power_supply *psy,
@@ -4590,6 +4698,11 @@ static int fg_power_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		val->intval = get_prop_capacity(chip);
+#ifdef CONFIG_OEM_BMS
+		if (chip->oem_lowtemp_flag && val->intval == OEM_SHUTDOWN_CAPACITY) {
+			val->intval = OEM_FAKE_CAPACITY;
+		}
+#endif
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY_RAW:
 		val->intval = get_sram_prop_now(chip, FG_DATA_BATT_SOC);
@@ -4678,6 +4791,14 @@ static int fg_power_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_BATTERY_INFO_ID:
 		val->intval = chip->batt_info_id;
 		break;
+#ifdef CONFIG_OEM_BMS
+	case POWER_SUPPLY_PROP_OEM_BMS_BATT_STATUS:
+		val->intval = oem_bms_get_deterioration_status(chip);
+		break;
+	case POWER_SUPPLY_PROP_OEM_BMS_FACT_SETTING:
+		val->intval = oem_is_factory_setting();
+		break;
+#endif
 	default:
 		return -EINVAL;
 	}
@@ -4779,6 +4900,9 @@ static int fg_power_set_property(struct power_supply *psy,
 
 		if (chip->jeita_hysteresis_support)
 			fg_hysteresis_config(chip);
+#ifdef CONFIG_OEM_BMS
+		oem_fg_jeita_soft_lim_config(chip);
+#endif
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_DONE:
 		chip->charge_done = val->intval;
@@ -4825,6 +4949,7 @@ static int fg_property_is_writeable(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_COOL_TEMP:
 	case POWER_SUPPLY_PROP_WARM_TEMP:
+	case POWER_SUPPLY_PROP_UPDATE_NOW:
 	case POWER_SUPPLY_PROP_CYCLE_COUNT_ID:
 	case POWER_SUPPLY_PROP_BATTERY_INFO:
 	case POWER_SUPPLY_PROP_BATTERY_INFO_ID:
@@ -6691,6 +6816,9 @@ static void sysfs_restart_work(struct work_struct *work)
 }
 
 #define SRAM_RELEASE_TIMEOUT_MS		500
+#ifdef CONFIG_OEM_BMS
+#define OEM_DELAYED_RELEASE			2000
+#endif
 static void charge_full_work(struct work_struct *work)
 {
 	struct fg_chip *chip = container_of(work,
@@ -6702,6 +6830,11 @@ static void charge_full_work(struct work_struct *work)
 	int resume_soc_raw = settings[FG_MEM_RESUME_SOC].value;
 	bool disable = false;
 	u8 reg;
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	u32 batt_soc;
+	u32 batt_care_soc;
+#endif
 
 	if (chip->status != POWER_SUPPLY_STATUS_FULL) {
 		if (fg_debug_mask & FG_STATUS)
@@ -6724,6 +6857,17 @@ static void charge_full_work(struct work_struct *work)
 	if (!disable)
 		goto out;
 
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	if (chip->batt_care_flag) {
+		batt_soc = (int)(buffer[2] << 16 | buffer[1] << 8 | buffer[0])
+					* 100 / FULL_PERCENT_3B;
+		batt_care_soc = (batt_soc - chip->oem_soc_cutoff_aged) * 100 / BATT_CARE_MODE_SOC;
+		buffer[0] = ((int)batt_care_soc * 0xFFFFFF / 100) & 0xFF;
+		buffer[1] = (((int)batt_care_soc * 0xFFFFFF / 100) >> 8) & 0xFF;
+		buffer[2] = (((int)batt_care_soc * 0xFFFFFF / 100) >> 16) & 0xFF;
+	}
+#endif
+
 	rc = fg_mem_write(chip, buffer, SOC_FULL_REG, 3,
 			SOC_FULL_OFFSET, 0);
 	if (rc) {
@@ -6733,6 +6877,19 @@ static void charge_full_work(struct work_struct *work)
 	/* force a full soc value into the monotonic in order to display 100 */
 	buffer[0] = 0xFF;
 	buffer[1] = 0xFF;
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	if (chip->batt_care_flag) {
+		rc = oem_batt_care_soc_write(chip);
+		if (rc) {
+			pr_err("failed to write SOC_FULL rc=%d\n", rc);
+			goto out;
+		} else {
+			goto fg_mem_release;
+		}
+	}
+#endif
+
 	rc = fg_mem_write(chip, buffer, SRAM_MONOTONIC_SOC_REG, 2,
 			SRAM_MONOTONIC_SOC_OFFSET, 0);
 	if (rc) {
@@ -6743,6 +6900,9 @@ static void charge_full_work(struct work_struct *work)
 		bsoc = buffer[0] | buffer[1] << 8 | buffer[2] << 16;
 		pr_info("wrote %06x into soc full\n", bsoc);
 	}
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+fg_mem_release:
+#endif
 	fg_mem_release(chip);
 	/*
 	 * wait one cycle to make sure the soc is updated before clearing
@@ -6753,7 +6913,21 @@ static void charge_full_work(struct work_struct *work)
 out:
 	fg_mem_release(chip);
 	if (disable)
+#ifdef CONFIG_OEM_BMS
+	{
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+		if (chip->batt_care_flag) {
+			chip->charge_full = false;
+			chip->batt_care_flag = false;
+			return;
+		}
+#endif
+		schedule_delayed_work(&chip->oem_release_of_full_work,
+				msecs_to_jiffies(OEM_DELAYED_RELEASE));
+	}
+#else
 		chip->charge_full = false;
+#endif
 }
 
 static void update_bcl_thresholds(struct fg_chip *chip)
@@ -7049,6 +7223,21 @@ static int fg_of_init(struct fg_chip *chip)
 		}
 	}
 
+#ifdef CONFIG_OEM_BMS
+	rc = of_property_read_u32_array(node,
+			"oem,cool-warm-jeita-hysteresis", temp, 2);
+	if (rc) {
+		pr_err("Error reading cool-warm-jeita-hysteresis rc=%d\n",
+			rc);
+		return rc;
+	}
+	chip->oem_cool_hysteresis = temp[0];
+	chip->oem_warm_hysteresis = temp[1];
+
+	pr_debug("cool_hysteresis = %d, warm_hysteresis = %d\n",
+				chip->oem_cool_hysteresis, chip->oem_warm_hysteresis);
+#endif
+
 	OF_READ_SETTING(FG_MEM_BCL_LM_THRESHOLD, "bcl-lm-threshold-ma",
 		rc, 1);
 	OF_READ_SETTING(FG_MEM_BCL_MH_THRESHOLD, "bcl-mh-threshold-ma",
@@ -7219,6 +7408,10 @@ static int fg_of_init(struct fg_chip *chip)
 		pr_info("restore: %d validate_by_ocv: %d range_pct: %d\n",
 			chip->batt_info_restore, fg_batt_valid_ocv,
 			fg_batt_range_pct);
+
+#ifdef CONFIG_OEM_BMS
+	oem_batt_temp_check(chip);
+#endif
 
 	return rc;
 }
@@ -7516,6 +7709,14 @@ static void fg_cleanup(struct fg_chip *chip)
 	wakeup_source_trash(&chip->fg_reset_wakeup_source.source);
 	wakeup_source_trash(&chip->cc_soc_wakeup_source.source);
 	wakeup_source_trash(&chip->sanity_wakeup_source.source);
+#ifdef CONFIG_OEM_BMS
+	cancel_delayed_work_sync(&chip->oem_release_of_full_work);
+	cancel_delayed_work_sync(&chip->oem_release_of_lowtemp_work);
+	cancel_delayed_work_sync(&chip->oem_lowtemp_capacity_work);
+#endif
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	cancel_delayed_work_sync(&chip->oem_change_delay_work);
+#endif
 }
 
 static int fg_remove(struct spmi_device *spmi)
@@ -8043,9 +8244,15 @@ static int fg_common_hw_init(struct fg_chip *chip)
 		}
 	}
 
+#ifdef QUALCOMM_ORIGINAL_FEATURE
 	rc = fg_mem_masked_write(chip, settings[FG_MEM_DELTA_SOC].address, 0xFF,
 			soc_to_setpoint(settings[FG_MEM_DELTA_SOC].value),
 			settings[FG_MEM_DELTA_SOC].offset);
+#else
+	rc = fg_mem_masked_write(chip, settings[FG_MEM_DELTA_SOC].address, 0xFF,
+			settings[FG_MEM_DELTA_SOC].value,
+			settings[FG_MEM_DELTA_SOC].offset);
+#endif
 	if (rc) {
 		pr_err("failed to write delta soc rc=%d\n", rc);
 		return rc;
@@ -8259,6 +8466,9 @@ static int fg_8950_hw_init(struct fg_chip *chip)
 			FG_BCL_CONFIG_OFFSET);
 	if (rc)
 		pr_err("failed to force hpm in charge rc=%d\n", rc);
+
+	if (chip->cyc_ctr.en)
+		restore_cycle_counter(chip);
 
 	return rc;
 }
@@ -8681,6 +8891,494 @@ done:
 	fg_cleanup(chip);
 }
 
+
+/*-------*/
+#ifdef CONFIG_OEM_BMS
+static int oem_is_factory_setting(void)
+{
+	return oem_fact_get_option_bit(OEM_FACT_OPTION_ITEM_01, 6);
+}
+
+#define OEM_DEFAULT_ITERM_MA       300
+#define OEM_DEFAULT_CHG_ITERM_MA   300
+#define OEM_JEITA_CHG_ITERM_MA     100
+#define OEM_DEFAULT_CC_CV_THRESH   4290
+#define OEM_JEITA_CC_CV_THRESH     4130
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+#define OEM_BATT_CARE_ITERM_MA     300
+#define OEM_BATT_CARE_CHG_ITERM_MA 300
+#endif
+static void oem_fg_jeita_soft_lim_config(struct fg_chip *chip)
+{
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	union power_supply_propval prop = {0, };
+
+	if (is_charger_available(chip)) {
+		chip->batt_psy->get_property(chip->batt_psy,
+				POWER_SUPPLY_PROP_BATTERY_CARE_MODE, &prop);
+	}
+#endif
+
+	if (chip->health == POWER_SUPPLY_HEALTH_WARM) {
+		settings[FG_MEM_TERM_CURRENT].value = OEM_DEFAULT_ITERM_MA;
+		settings[FG_MEM_CHG_TERM_CURRENT].value = OEM_DEFAULT_CHG_ITERM_MA;
+		chip->cc_cv_threshold_mv = OEM_JEITA_CC_CV_THRESH;
+		pr_info("set param for warm item %d chg_iterm %d cc_cv_th %d \n",
+					settings[FG_MEM_TERM_CURRENT].value,
+					settings[FG_MEM_CHG_TERM_CURRENT].value,
+					chip->cc_cv_threshold_mv);
+	}
+	else if (chip->health == POWER_SUPPLY_HEALTH_COOL) {
+		settings[FG_MEM_TERM_CURRENT].value = OEM_DEFAULT_ITERM_MA;
+		settings[FG_MEM_CHG_TERM_CURRENT].value = OEM_DEFAULT_CHG_ITERM_MA;
+		chip->cc_cv_threshold_mv = OEM_JEITA_CC_CV_THRESH;
+		pr_info("set param for cool item %d chg_iterm %d cc_cv_th %d \n",
+					settings[FG_MEM_TERM_CURRENT].value,
+					settings[FG_MEM_CHG_TERM_CURRENT].value,
+					chip->cc_cv_threshold_mv);
+	}
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	else if (prop.intval == POWER_SUPPLY_OEM_BATT_CARE_ENABLE) {
+		settings[FG_MEM_TERM_CURRENT].value = OEM_BATT_CARE_ITERM_MA;
+		settings[FG_MEM_CHG_TERM_CURRENT].value = OEM_BATT_CARE_CHG_ITERM_MA;
+		chip->cc_cv_threshold_mv = OEM_DEFAULT_CC_CV_THRESH;
+		pr_info("set param for battery care mode : item %d chg_iterm %d cc_cv_th %d \n",
+					settings[FG_MEM_TERM_CURRENT].value,
+					settings[FG_MEM_CHG_TERM_CURRENT].value,
+					chip->cc_cv_threshold_mv);
+	}
+#endif
+	else {
+		settings[FG_MEM_TERM_CURRENT].value = OEM_DEFAULT_ITERM_MA;
+		settings[FG_MEM_CHG_TERM_CURRENT].value = OEM_DEFAULT_CHG_ITERM_MA;
+		chip->cc_cv_threshold_mv = OEM_DEFAULT_CC_CV_THRESH;
+		pr_info("set param for normal item %d chg_iterm %d cc_cv_th %d \n",
+					settings[FG_MEM_TERM_CURRENT].value,
+					settings[FG_MEM_CHG_TERM_CURRENT].value,
+					chip->cc_cv_threshold_mv);
+	}
+	update_iterm(chip);
+	update_chg_iterm(chip);
+	update_cc_cv_setpoint(chip);
+}
+
+static void oem_fg_full_soc_configure(struct fg_chip *chip)
+{
+	int rc = 0;
+	u8 buffer[3] = {0};
+	int bsoc = 0;
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	u32 batt_soc;
+	u32 batt_care_soc;
+	int batt_care_status = oem_get_batt_care_status(chip);
+#endif
+
+	fg_mem_lock(chip);
+	rc = fg_mem_read(chip, buffer, BATTERY_SOC_REG, 3, 1, 0);
+	if (rc) {
+		pr_err("Unable to read battery soc: %d\n", rc);
+		goto out;
+	}
+	if (fg_debug_mask & FG_STATUS) {
+		bsoc = buffer[0] | buffer[1] << 8 | buffer[2] << 16;
+		pr_info("Read  BATTERY_SOC %06x\n", bsoc);
+	}
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	if (batt_care_status) {
+		batt_soc = (int)(buffer[2] << 16 | buffer[1] << 8 | buffer[0])
+					* 100 / FULL_PERCENT_3B;
+		batt_care_soc = (batt_soc - chip->oem_soc_cutoff_aged) * 100 / BATT_CARE_MODE_SOC;
+		buffer[0] = ((int)batt_care_soc * 0xFFFFFF / 100) & 0xFF;
+		buffer[1] = (((int)batt_care_soc * 0xFFFFFF / 100) >> 8) & 0xFF;
+		buffer[2] = (((int)batt_care_soc * 0xFFFFFF / 100) >> 16) & 0xFF;
+	}
+#endif
+
+	rc = fg_mem_write(chip, buffer, SOC_FULL_REG, 3,
+			SOC_FULL_OFFSET, 0);
+	if (rc) {
+		pr_err("failed to write SOC_FULL rc=%d\n", rc);
+		goto out;
+	}
+	if (fg_debug_mask & FG_STATUS) {
+		bsoc = buffer[0] | buffer[1] << 8 | buffer[2] << 16;
+		pr_info("Write  SOC_FULL %06x\n", bsoc);
+	}
+
+	/* force a full soc value into the monotonic in order to display 100 */
+	buffer[0] = 0xFF;
+	buffer[1] = 0xFF;
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	if (batt_care_status) {
+		rc = oem_batt_care_soc_write(chip);
+		if (rc) {
+			pr_err("failed to write MONOTONIC_SOC rc=%d\n", rc);
+			goto out;
+		} else {
+			goto batt_care_flag;
+		}
+	}
+#endif
+
+	rc = fg_mem_write(chip, buffer, SRAM_MONOTONIC_SOC_REG, 2,
+			SRAM_MONOTONIC_SOC_OFFSET, 0);
+	if (rc) {
+		pr_err("failed to write MONOTONIC_SOC rc=%d\n", rc);
+		goto out;
+	}
+	if (fg_debug_mask & FG_STATUS) {
+		bsoc = buffer[0] | buffer[1] << 8 | buffer[2] << 16;
+		pr_info("wrote %06x into MONOTONIC_SOC\n", bsoc);
+	}
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+batt_care_flag:
+	if (batt_care_status && !chip->batt_care_flag) {
+		chip->batt_care_flag = true;
+	}
+#endif
+out:
+	fg_mem_release(chip);
+}
+
+static void oem_release_of_full_flag_work(struct work_struct *work)
+{
+	struct fg_chip *chip = container_of(work,
+				struct fg_chip,
+				oem_release_of_full_work.work);
+
+	pr_debug("FALSE is set to charge_full flag.\n");
+	chip->charge_full = false;
+}
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+static void oem_change_delay_flag_work(struct work_struct *work)
+{
+	struct fg_chip *chip = container_of(work,
+				struct fg_chip,
+				oem_change_delay_work.work);
+
+	pr_debug("FALSE is set to batt_care_change_delay flag.\n");
+	chip->batt_care_change_delay_flag = false;
+}
+#endif
+
+static void oem_release_of_lowtemp_flag_work(struct work_struct *work)
+{
+	struct fg_chip *chip = container_of(work,
+				struct fg_chip,
+				oem_release_of_lowtemp_work.work);
+
+	pr_debug("FALSE is set to lowtemp flag.\n");
+	chip->oem_lowtemp_flag = false;
+}
+
+static void oem_lowtemp_capacity_change_work(struct work_struct *work)
+{
+	int rc;
+	struct fg_chip *chip = container_of(work,
+				struct fg_chip,
+				oem_lowtemp_capacity_work.work);
+	int capacity = get_prop_capacity(chip);
+	u8 batt_buff[3];
+	u8 mono_buff[2];
+	u32 batt_soc;
+
+	if (capacity == OEM_SHUTDOWN_CAPACITY) {
+		fg_mem_lock(chip);
+
+		/* Read Battery SOC */
+		rc = fg_mem_read(chip, batt_buff, BATTERY_SOC_REG, 3, 1, 0);
+		if (rc) {
+			pr_err("failed to read battery soc : %d\n", rc);
+			goto mem_read_err;
+		}
+		batt_soc = (int)(batt_buff[2] << 16 | batt_buff[1] << 8 | batt_buff[0])
+					* 100 / FULL_PERCENT_3B;
+		pr_debug("battery soc:%d\n", batt_soc);
+
+		/* Battery SOC is written to Monotonic SOC */
+		mono_buff[0] = (batt_soc * 0xFFFF / 100) & 0xFF;
+		mono_buff[1] = ((batt_soc * 0xFFFF / 100) >> 8) & 0xFF;
+		rc = fg_mem_write(chip, mono_buff, SRAM_MONOTONIC_SOC_REG, 2,
+				SRAM_MONOTONIC_SOC_OFFSET, 0);
+		if (rc) {
+			pr_err("failed to write monotonic soc : %d\n", rc);
+			goto mem_write_err;
+		}
+
+mem_read_err:
+mem_write_err:
+		fg_mem_release(chip);
+	}
+
+	pr_debug("Release of lowtemp flag is delayed.\n");
+	schedule_delayed_work(&chip->oem_release_of_lowtemp_work,
+			msecs_to_jiffies(OEM_DELAYED_RELEASE));
+}
+
+#define FULL_CC_UAH		5100000
+#define DETERIORATION_THRESH_GOOD				85
+#define DETERIORATION_THRESH_NORM				70
+#define DETERIORATION_THRESH_NORM_TO_GOOD		90
+#define DETERIORATION_THRESH_DEAD_TO_NORM		75
+
+enum {
+	DETERIORATION_STATUS_GOOD,
+	DETERIORATION_STATUS_NORM,
+	DETERIORATION_STATUS_DEAD,
+	DETERIORATION_STATUS_INIT
+};
+
+static int oem_bms_get_deterioration_status(struct fg_chip *chip)
+{
+	static int deterioration_status = DETERIORATION_STATUS_INIT;
+	int new_deterioration_status;
+	int deterioration_degree;
+
+	if (!chip->first_profile_loaded) {
+		pr_info("profile is not ready. return default value.\n");
+		return DETERIORATION_STATUS_GOOD;
+	}
+
+	deterioration_degree = (int)((chip->learning_data.learned_cc_uah * 100) / FULL_CC_UAH);
+
+	pr_debug("deterioration_degree:%d learned_cc_uah:%lld FULL_CC_UAH:%d\n",
+		deterioration_degree, chip->learning_data.learned_cc_uah, FULL_CC_UAH);
+
+	switch (deterioration_status) {
+	case DETERIORATION_STATUS_INIT:
+		if (deterioration_degree >= DETERIORATION_THRESH_GOOD) {
+			new_deterioration_status = DETERIORATION_STATUS_GOOD;
+		}
+		else if (deterioration_degree >= DETERIORATION_THRESH_NORM) {
+			new_deterioration_status = DETERIORATION_STATUS_NORM;
+		}
+		else {
+			new_deterioration_status = DETERIORATION_STATUS_DEAD;
+		}
+		break;
+	case DETERIORATION_STATUS_GOOD:
+		if (deterioration_degree >= DETERIORATION_THRESH_GOOD) {
+			new_deterioration_status = DETERIORATION_STATUS_GOOD;
+		}
+		else {
+			new_deterioration_status = DETERIORATION_STATUS_NORM;
+		}
+		break;
+	case DETERIORATION_STATUS_NORM:
+		if (deterioration_degree >= DETERIORATION_THRESH_NORM_TO_GOOD) {
+			new_deterioration_status = DETERIORATION_STATUS_GOOD;
+		}
+		else if (deterioration_degree >= DETERIORATION_THRESH_NORM) {
+			new_deterioration_status = DETERIORATION_STATUS_NORM;
+		}
+		else {
+			new_deterioration_status = DETERIORATION_STATUS_DEAD;
+		}
+		break;
+	case DETERIORATION_STATUS_DEAD:
+		if (deterioration_degree >= DETERIORATION_THRESH_DEAD_TO_NORM) {
+			new_deterioration_status = DETERIORATION_STATUS_NORM;
+		}
+		else {
+			new_deterioration_status = DETERIORATION_STATUS_DEAD;
+		}
+		break;
+	default:
+		pr_err("invalid deterioration_status:%d\n", deterioration_status);
+		new_deterioration_status = DETERIORATION_STATUS_GOOD;
+		break;
+	}
+
+	if (deterioration_status != new_deterioration_status) {
+		pr_info("deterioration_status %d -> %d\n", deterioration_status, new_deterioration_status);
+		deterioration_status = new_deterioration_status;
+	}
+	return deterioration_status;
+}
+
+static void oem_soft_hysteresis_config(struct fg_chip *chip) {
+	int warm_temp = 0;
+	int cool_temp = 0;
+	static bool batt_warm = false;
+	static bool batt_cool = false;
+
+	warm_temp = get_prop_jeita_temp(chip, FG_MEM_SOFT_HOT);
+	cool_temp = get_prop_jeita_temp(chip, FG_MEM_SOFT_COLD);
+	switch (chip->health) {
+		case POWER_SUPPLY_HEALTH_WARM:
+			if (!batt_warm) {
+				set_prop_jeita_temp(chip, FG_MEM_SOFT_HOT, warm_temp - chip->oem_warm_hysteresis);
+				batt_warm = !batt_warm;
+				if (fg_debug_mask & FG_STATUS)
+					pr_info("restore soft hot threshold: old hot=%d, new hot=%d\n",
+						warm_temp,
+						warm_temp - chip->oem_warm_hysteresis);
+			}
+			break;
+		case POWER_SUPPLY_HEALTH_COOL:
+			if (!batt_cool) {
+				set_prop_jeita_temp(chip, FG_MEM_SOFT_COLD, cool_temp + chip->oem_cool_hysteresis);
+				batt_cool = !batt_cool;
+				if (fg_debug_mask & FG_STATUS)
+					pr_info("restore soft cold threshold: old cold=%d, new cold=%d\n",
+						cool_temp,
+						cool_temp + chip->oem_cool_hysteresis);
+			}
+			break;
+		case POWER_SUPPLY_HEALTH_GOOD:
+			if (batt_warm) {
+				set_prop_jeita_temp(chip, FG_MEM_SOFT_HOT, warm_temp + chip->oem_warm_hysteresis);
+				batt_warm = !batt_warm;
+				if (fg_debug_mask & FG_STATUS)
+					pr_info("restore soft hot threshold: old hot=%d, new hot=%d\n",
+						warm_temp,
+						warm_temp + chip->oem_warm_hysteresis);
+			}
+			if (batt_cool) {
+				set_prop_jeita_temp(chip, FG_MEM_SOFT_COLD, cool_temp - chip->oem_cool_hysteresis);
+				batt_cool = !batt_cool;
+				if (fg_debug_mask & FG_STATUS)
+					pr_info("restore soft cold threshold: old cold=%d, new cold=%d\n",
+						cool_temp,
+						cool_temp - chip->oem_cool_hysteresis);
+			}
+			break;
+		default:
+			break;
+	}
+}
+
+static void oem_batt_temp_check(struct fg_chip *chip) {
+	struct device_node *node = chip->spmi->dev.of_node;
+	int rc = 0;
+	int lowtemp_flag_change_temp;
+	int lowtemp_flag_return_time;
+	s16 batt_temp;
+	u8 reg[2];
+
+	rc = of_property_read_u32(node, "oem,cutoff-change-temp",
+					&lowtemp_flag_change_temp);
+	if (rc) {
+		pr_err("Error reading lowtemp-flag-change-temp rc=%d\n", rc);
+		goto property_read_err;
+	}
+
+	rc = fg_mem_read(chip, reg, fg_data[0].address,
+		fg_data[0].len, fg_data[0].offset, 0);
+	if (rc) {
+		pr_err("Error reading temp data rc=%d\n", rc);
+		goto mem_read_err;
+	}
+	batt_temp = reg[0] | (reg[1] << 8);
+	batt_temp = (batt_temp * TEMP_LSB_16B / 1000) - DECIKELVIN;
+
+	pr_debug("batt_temp:%d, lowtemp_flag_change_temp:%d\n", batt_temp, lowtemp_flag_change_temp);
+
+	if (batt_temp < lowtemp_flag_change_temp) {
+		rc = of_property_read_u32(node, "oem,lowtemp-flag-return-time",
+						&lowtemp_flag_return_time);
+		if (rc) {
+			pr_err("Error reading lowtemp-flag-return-time rc=%d\n", rc);
+			goto property_read_err;
+		}
+
+		chip->oem_lowtemp_flag = true;
+		pr_debug("TRUE is set to lowtemp flag.\n");
+
+		schedule_delayed_work(&chip->oem_lowtemp_capacity_work,
+				msecs_to_jiffies(lowtemp_flag_return_time));
+
+		return;
+	}
+
+mem_read_err:
+property_read_err:
+	chip->oem_lowtemp_flag = false;
+
+	return;
+}
+#endif
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+static int oem_get_batt_care_status(struct fg_chip *chip)
+{
+	union power_supply_propval prop = {0, };
+	static int batt_care_status = 0;
+
+	if (is_charger_available(chip)) {
+		chip->batt_psy->get_property(chip->batt_psy,
+				POWER_SUPPLY_PROP_BATTERY_CARE_STATUS, &prop);
+		if (prop.intval != batt_care_status) {
+			pr_info("batt_care_status is changed:%d->%d\n", batt_care_status, prop.intval);
+			batt_care_status = prop.intval;
+			if (!batt_care_status) {
+				oem_batt_care_soc_check(chip);
+			}
+		}
+	}
+
+	return batt_care_status;
+}
+
+#define BATT_CARE_MONOTONIC_SOC			0xD999
+static int oem_batt_care_soc_write(struct fg_chip *chip)
+{
+	int rc = 0;
+	u8 buffer[2] = {0};
+	int bsoc = 0;
+
+	buffer[0] = BATT_CARE_MONOTONIC_SOC & 0xFF;
+	buffer[1] = (BATT_CARE_MONOTONIC_SOC >> 8) & 0xFF;
+
+	rc = fg_mem_write(chip, buffer, SRAM_MONOTONIC_SOC_REG, 2,
+			SRAM_MONOTONIC_SOC_OFFSET, 0);
+
+	if (fg_debug_mask & FG_STATUS) {
+		bsoc = buffer[0] | buffer[1] << 8;
+		pr_info("wrote %04x into MONOTONIC_SOC\n", bsoc);
+	}
+
+	return rc;
+}
+
+static void oem_batt_care_soc_check(struct fg_chip *chip)
+{
+	int rc = 0;
+	int msoc, result_soc;
+
+	fg_mem_lock(chip);
+
+	msoc = get_monotonic_soc_raw(chip);
+	if (msoc == 0) {
+		pr_debug("monotonic_soc is EMPTY_CAPACITY");
+		goto fg_mem_release;
+	}
+	result_soc = DIV_ROUND_CLOSEST((msoc - 1) * (FULL_CAPACITY - 2), FULL_SOC_RAW - 2) + 1;
+	pr_info("monotonic_soc:%d\n", result_soc);
+
+	if (result_soc > BATT_CARE_MODE_SOC) {
+		chip->batt_care_change_delay_flag = true;
+		schedule_delayed_work(&chip->oem_change_delay_work,
+				msecs_to_jiffies(OEM_DELAYED_RELEASE));
+
+		rc = oem_batt_care_soc_write(chip);
+		if (rc) {
+			pr_err("failed to write SOC_FULL rc=%d\n", rc);
+		}
+	}
+
+fg_mem_release:
+	fg_mem_release(chip);
+}
+#endif
+/*-------*/
+
+
 static int fg_probe(struct spmi_device *spmi)
 {
 	struct device *dev = &(spmi->dev);
@@ -8779,6 +9477,15 @@ static int fg_probe(struct spmi_device *spmi)
 	init_completion(&chip->first_soc_done);
 	init_completion(&chip->fg_reset_done);
 	dev_set_drvdata(&spmi->dev, chip);
+
+#ifdef CONFIG_OEM_BMS
+	INIT_DELAYED_WORK(&chip->oem_release_of_full_work, oem_release_of_full_flag_work);
+	INIT_DELAYED_WORK(&chip->oem_release_of_lowtemp_work, oem_release_of_lowtemp_flag_work);
+	INIT_DELAYED_WORK(&chip->oem_lowtemp_capacity_work, oem_lowtemp_capacity_change_work);
+#endif
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	INIT_DELAYED_WORK(&chip->oem_change_delay_work, oem_change_delay_flag_work);
+#endif
 
 	spmi_for_each_container_dev(spmi_resource, spmi) {
 		if (!spmi_resource) {
@@ -8930,6 +9637,14 @@ power_supply_unregister:
 	power_supply_unregister(&chip->bms_psy);
 cancel_work:
 	fg_cancel_all_works(chip);
+#ifdef CONFIG_OEM_BMS
+	cancel_delayed_work_sync(&chip->oem_release_of_full_work);
+	cancel_delayed_work_sync(&chip->oem_release_of_lowtemp_work);
+	cancel_delayed_work_sync(&chip->oem_lowtemp_capacity_work);
+#endif
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	cancel_delayed_work_sync(&chip->oem_change_delay_work);
+#endif
 of_init_fail:
 	mutex_destroy(&chip->rslow_comp.lock);
 	mutex_destroy(&chip->rw_lock);
@@ -9041,6 +9756,11 @@ static void fg_shutdown(struct spmi_device *spmi)
 
 	if (fg_debug_mask & FG_STATUS)
 		pr_emerg("FG shutdown started\n");
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	if (oem_get_batt_care_status(chip)) {
+		oem_batt_care_soc_check(chip);
+	}
+#endif
 	if (chip->rslow_comp.active)
 		fg_rslow_charge_comp_clear(chip);
 	fg_cancel_all_works(chip);

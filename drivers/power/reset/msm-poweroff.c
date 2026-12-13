@@ -10,6 +10,13 @@
  * GNU General Public License for more details.
  *
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/delay.h>
 #include <linux/err.h>
@@ -25,6 +32,7 @@
 #include <linux/delay.h>
 #include <linux/qpnp/power-on.h>
 #include <linux/of_address.h>
+#include <linux/kcjlog.h>
 
 #include <asm/cacheflush.h>
 #include <asm/system_misc.h>
@@ -32,6 +40,10 @@
 #include <soc/qcom/scm.h>
 #include <soc/qcom/restart.h>
 #include <soc/qcom/watchdog.h>
+
+#ifdef CONFIG_EX_RAMDUMP
+#include <linux/kc_phymap.h>
+#endif
 
 #define EMERGENCY_DLOAD_MAGIC1    0x322A4F99
 #define EMERGENCY_DLOAD_MAGIC2    0xC67E4350
@@ -45,6 +57,9 @@
 #define SCM_EDLOAD_MODE			0X01
 #define SCM_DLOAD_CMD			0x10
 
+#ifdef CONFIG_EX_RAMDUMP
+#define DUMP_RESET_FLAG_RAM_BASE  (MSM_UNINIT_RAM_BASE + 0x0036B000)
+#endif
 
 static int restart_mode;
 static void *restart_reason;
@@ -55,12 +70,20 @@ static void __iomem *msm_ps_hold;
 static phys_addr_t tcsr_boot_misc_detect;
 static void scm_disable_sdi(void);
 
+#ifdef CONFIG_EX_RAMDUMP
+static void __iomem *reset_flag;
+#endif
+
 #ifdef CONFIG_MSM_DLOAD_MODE
 /* Runtime could be only changed value once.
 * There is no API from TZ to re-enable the registers.
 * So the SDI cannot be re-enabled when it already by-passed.
 */
+#ifdef CONFIG_EX_RAMDUMP
+static int download_mode = 0;
+#else
 static int download_mode = 1;
+#endif
 #else
 static const int download_mode;
 #endif
@@ -152,6 +175,7 @@ static bool get_dload_mode(void)
 	return dload_mode_enabled;
 }
 
+#if 0
 static void enable_emergency_dload_mode(void)
 {
 	int ret;
@@ -176,6 +200,7 @@ static void enable_emergency_dload_mode(void)
 	if (ret)
 		pr_err("Failed to set secure EDLOAD mode: %d\n", ret);
 }
+#endif
 
 static int dload_set(const char *val, struct kernel_param *kp)
 {
@@ -237,6 +262,12 @@ static void scm_disable_sdi(void)
 void msm_set_restart_mode(int mode)
 {
 	restart_mode = mode;
+#if defined(CONFIG_EX_RAMDUMP) && defined(CONFIG_MSM_DLOAD_MODE)
+	if (mode == RESTART_DLOAD) {
+		download_mode = mode;
+		pr_err("[%s:%d] download_mode = 0x%d\n", __func__, __LINE__, download_mode);
+	}
+#endif
 }
 EXPORT_SYMBOL(msm_set_restart_mode);
 
@@ -277,6 +308,12 @@ static void msm_restart_prepare(const char *cmd)
 
 	set_dload_mode(download_mode &&
 			(in_panic || restart_mode == RESTART_DLOAD));
+
+#ifdef CONFIG_EX_RAMDUMP
+	if (reset_flag && !in_panic &&
+	    (!cmd || strcmp(cmd, "android_system_crash")))
+		writel_relaxed(0, reset_flag);
+#endif
 #endif
 
 	if (qpnp_pon_check_hard_reset_stored()) {
@@ -295,7 +332,11 @@ static void msm_restart_prepare(const char *cmd)
 	if (need_warm_reset) {
 		qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET);
 	} else {
-		qpnp_pon_system_pwr_off(PON_POWER_OFF_HARD_RESET);
+		if(in_panic == 1) {
+			qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET);
+		} else {
+			qpnp_pon_system_pwr_off(PON_POWER_OFF_HARD_RESET);
+		}
 	}
 
 	if (cmd != NULL) {
@@ -307,6 +348,7 @@ static void msm_restart_prepare(const char *cmd)
 			qpnp_pon_set_restart_reason(
 				PON_RESTART_REASON_RECOVERY);
 			__raw_writel(0x77665502, restart_reason);
+			qpnp_pon_system_pwr_off(PON_POWER_OFF_HARD_RESET);
 		} else if (!strcmp(cmd, "rtc")) {
 			qpnp_pon_set_restart_reason(
 				PON_RESTART_REASON_RTC);
@@ -330,8 +372,10 @@ static void msm_restart_prepare(const char *cmd)
 			if (!ret)
 				__raw_writel(0x6f656d00 | (code & 0xff),
 					     restart_reason);
+#if 0
 		} else if (!strncmp(cmd, "edl", 3)) {
 			enable_emergency_dload_mode();
+#endif
 		} else {
 			__raw_writel(0x77665501, restart_reason);
 		}
@@ -372,6 +416,20 @@ static void deassert_ps_hold(void)
 
 static void do_msm_restart(enum reboot_mode reboot_mode, const char *cmd)
 {
+	if (cmd != NULL) {
+		if (strcmp(cmd, "kernel_panic") == 0) {
+			set_smem_kcjlog(SYSTEM_KERNEL, KIND_PANIC);
+			set_smem_crash_info_data(" ");
+		} else if (strcmp(cmd, "android_system_crash") == 0) {
+			set_smem_kcjlog(SYSTEM_ANDROID, KIND_SYS_SERVER);
+			set_smem_crash_info_data(" ");
+		} else if (strcmp(cmd, "kdfs_reboot") == 0) {
+			set_smem_kcjlog(SYSTEM_ANDROID, KIND_KDFS_REBOOT);
+			set_smem_crash_info_data(" ");
+		}
+	}
+	set_kcj_crash_info();
+
 	pr_notice("Going down for restart now\n");
 
 	msm_restart_prepare(cmd);
@@ -393,16 +451,47 @@ static void do_msm_restart(enum reboot_mode reboot_mode, const char *cmd)
 	mdelay(10000);
 }
 
+extern bool is_vbus_active(void);
+extern bool msm_is_pwroff_mode(void);
+extern void msm_set_pwroff_complete(void);
+static void oem_do_msm_poweroff_prepare(void)
+{
+        bool pwroff_mode,vbus_monit;
+        int loop_count = 0;
+        pwroff_mode = msm_is_pwroff_mode();
+        if (pwroff_mode == true ) {
+                msm_set_pwroff_complete();
+                for (;;) {
+                        vbus_monit = is_vbus_active();
+                        if (vbus_monit==false){
+                                break;
+                        }
+                        msleep(100);
+                        pr_debug("Wait VBUS OFF!!!\n");
+                        if((loop_count % 100) == 0) {
+                            pr_debug("Wait VBUS OFF!!! loop_count=%d\n", loop_count);
+                        }
+                        loop_count++;
+                }
+        }
+}
+
 static void do_msm_poweroff(void)
 {
+	clear_kcj_crash_info();
 	pr_notice("Powering off the SoC\n");
 
 	set_dload_mode(0);
+#ifdef CONFIG_EX_RAMDUMP
+	if (reset_flag)
+		writel_relaxed(0, reset_flag);
+#endif
 	scm_disable_sdi();
 	qpnp_pon_system_pwr_off(PON_POWER_OFF_SHUTDOWN);
 
 	halt_spmi_pmic_arbiter();
 	deassert_ps_hold();
+	pr_info("checkpoint: lower pshold. shutdown end\n");
 
 	mdelay(10000);
 	pr_err("Powering off has failed\n");
@@ -571,6 +660,7 @@ skip_sysfs_create:
 		tcsr_boot_misc_detect = mem->start;
 
 	pm_power_off = do_msm_poweroff;
+        pm_power_off_prepare = oem_do_msm_poweroff_prepare;
 	arm_pm_restart = do_msm_restart;
 
 	if (scm_is_call_available(SCM_SVC_PWR, SCM_IO_DISABLE_PMIC_ARBITER) > 0)
@@ -609,6 +699,11 @@ static struct platform_driver msm_restart_driver = {
 
 static int __init msm_restart_init(void)
 {
+#ifdef CONFIG_EX_RAMDUMP
+	reset_flag = ioremap_nocache(DUMP_RESET_FLAG_RAM_BASE, sizeof(u32));
+	if (!reset_flag)
+		pr_warn("Cannot map the KYT32 reset flag\n");
+#endif
 	return platform_driver_register(&msm_restart_driver);
 }
 device_initcall(msm_restart_init);

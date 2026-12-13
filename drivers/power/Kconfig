@@ -1,3 +1,8 @@
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2016 KYOCERA Corporation
+# (C) 2017 KYOCERA Corporation
+# (C) 2018 KYOCERA Corporation
+#
 menuconfig POWER_SUPPLY
 	bool "Power supply class support"
 	help
@@ -635,6 +640,22 @@ config MSM_BCL_PERIPHERAL_CTL
 	  Say Y here to enable this BCL PMIC peripheral driver. This driver
 	  provides routines to configure and monitor the BCL
 	  PMIC peripheral.
+
+config OEM_HKADC
+	tristate "OEM HKADC support"
+	depends on MACH_KYOCERA_KYT32
+
+config OEM_BMS
+	tristate "OEM BMS support"
+	depends on MACH_KYOCERA_KYT32
+
+config OEM_HKADC_USB_TM
+	tristate "OEM USB Temperature Monitor support"
+	depends on MACH_KYOCERA_KYT32
+
+config OEM_BATT_CARE_MODE
+	tristate "OEM Battery Care Mode support"
+	depends on MACH_KYOCERA_KYT32
 
 source "drivers/power/reset/Kconfig"
 

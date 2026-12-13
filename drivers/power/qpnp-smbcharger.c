@@ -1,3 +1,9 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2014-2019 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -39,6 +45,8 @@
 #include <linux/msm_bcl.h>
 #include <linux/ktime.h>
 #include <linux/pmic-voter.h>
+
+#include <soc/qcom/oem_fact.h>
 
 /* Mask/Bit helpers */
 #define _SMB_MASK(BITS, POS) \
@@ -129,6 +137,7 @@ struct smbchg_chip {
 	int				bmd_pin_src;
 	int				jeita_temp_hard_limit;
 	int				aicl_rerun_period_s;
+	int				oem_otg_min_enable;
 	bool				use_vfloat_adjustments;
 	bool				iterm_disabled;
 	bool				bmd_algo_disabled;
@@ -145,6 +154,7 @@ struct smbchg_chip {
 	bool				hvdcp3_supported;
 	bool				allow_hvdcp3_detection;
 	bool				restricted_charging;
+	bool				oem_chg_enabled;
 	bool				skip_usb_suspend_for_fake_battery;
 	bool				hvdcp_not_supported;
 	bool				otg_pinctrl;
@@ -285,6 +295,19 @@ struct smbchg_chip {
 	struct votable			*hw_aicl_rerun_enable_indirect_votable;
 	struct votable			*aicl_deglitch_short_votable;
 	struct votable			*hvdcp_enable_votable;
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	int				oem_batt_care_mode;
+	int				oem_batt_care_status;
+	int				oem_batt_care_mv;
+	int				oem_batt_care_comp;
+
+	int				oem_batt_care_notification;
+	unsigned long	start_time, insertion_time, removal_time;
+	unsigned long	connect_time, total_connect_time, lapsed_time;
+	bool			oem_notification_flag;
+	bool			oem_capacity_flag;
+#endif
 };
 
 enum qpnp_schg {
@@ -334,6 +357,7 @@ enum wake_reason {
 	PM_ESR_PULSE = BIT(2),
 	PM_PARALLEL_TAPER = BIT(3),
 	PM_DETECT_HVDCP = BIT(4),
+	OEM_DETECT_CHGER = BIT(7),
 };
 
 /* fcc_voters */
@@ -417,6 +441,17 @@ enum wake_reason {
 #define	HVDCP_OTG_VOTER			"HVDCP_OTG_VOTER"
 #define	HVDCP_PULSING_VOTER		"HVDCP_PULSING_VOTER"
 
+/* userspace from DM has suspended charging altogether */
+#define	OEM_DM_EN_VOTER			"OEM_DM_EN_VOTER"
+
+/* Thermal mitigation voters */
+#define        OEM_THERMAL_FCC_VOTER           "OEM_THERMAL_FCC_VOTER"
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+/* Battery care mode voter */
+#define OEM_BATT_CARE_VOTER		"OEM_BATT_CARE_VOTER"
+#endif
+
 static int smbchg_debug_mask;
 module_param_named(
 	debug_mask, smbchg_debug_mask, int, S_IRUSR | S_IWUSR
@@ -439,19 +474,19 @@ module_param_named(
 	int, S_IRUSR | S_IWUSR
 );
 
-static int smbchg_default_hvdcp_icl_ma = 1800;
+static int smbchg_default_hvdcp_icl_ma = 1500;
 module_param_named(
 	default_hvdcp_icl_ma, smbchg_default_hvdcp_icl_ma,
 	int, S_IRUSR | S_IWUSR
 );
 
-static int smbchg_default_hvdcp3_icl_ma = 3000;
+static int smbchg_default_hvdcp3_icl_ma = 1600;
 module_param_named(
 	default_hvdcp3_icl_ma, smbchg_default_hvdcp3_icl_ma,
 	int, S_IRUSR | S_IWUSR
 );
 
-static int smbchg_default_dcp_icl_ma = 1800;
+static int smbchg_default_dcp_icl_ma = 1500;
 module_param_named(
 	default_dcp_icl_ma, smbchg_default_dcp_icl_ma,
 	int, S_IRUSR | S_IWUSR
@@ -468,6 +503,17 @@ module_param_named(
 	wipower_dcin_interval, wipower_dcin_interval,
 	int, S_IRUSR | S_IWUSR
 );
+
+/*-------*/
+static int oem_smbchg_apsd_rerun(struct smbchg_chip *chip, bool force_exec);
+static int oem_current_comp_disable(struct smbchg_chip *chip);
+static int oem_smbchg_otg_ilimit_init(struct smbchg_chip *chip);
+static int oem_smbchg_otg_ilimit_min(struct smbchg_chip *chip);
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+static void oem_set_batt_care_mode(struct smbchg_chip *chip, bool enable);
+static void oem_batt_care_notification_check(struct smbchg_chip *chip);
+#endif
+/*-------*/
 
 #define WIPOWER_DEFAULT_HYSTERISIS_UV	250000
 static int wipower_dcin_hyst_uv = WIPOWER_DEFAULT_HYSTERISIS_UV;
@@ -928,8 +974,12 @@ static int get_prop_batt_status(struct smbchg_chip *chip)
 
 	charger_present = is_usb_present(chip) | is_dc_present(chip) |
 			  chip->hvdcp_3_det_ignore_uv;
-	if (!charger_present)
-		return POWER_SUPPLY_STATUS_DISCHARGING;
+	if (!charger_present) {
+		if (chip->usb_ov_det == true)
+			return POWER_SUPPLY_STATUS_NOT_CHARGING;
+		else
+			return POWER_SUPPLY_STATUS_DISCHARGING;
+	}
 
 	rc = smbchg_read(chip, &reg, chip->chgr_base + RT_STS, 1);
 	if (rc < 0) {
@@ -962,7 +1012,7 @@ static int get_prop_batt_status(struct smbchg_chip *chip)
 	chg_type = (reg & CHG_TYPE_MASK) >> CHG_TYPE_SHIFT;
 
 	if (chg_type == BATT_NOT_CHG_VAL && !chip->hvdcp_3_det_ignore_uv)
-		status = POWER_SUPPLY_STATUS_DISCHARGING;
+		status = POWER_SUPPLY_STATUS_NOT_CHARGING;
 	else
 		status = POWER_SUPPLY_STATUS_CHARGING;
 out:
@@ -1569,11 +1619,11 @@ static void smbchg_usb_update_online_work(struct work_struct *work)
 	struct smbchg_chip *chip = container_of(work,
 				struct smbchg_chip,
 				usb_set_online_work);
-	bool user_enabled = !get_client_vote(chip->usb_suspend_votable,
-						USER_EN_VOTER);
+//	bool user_enabled = !get_client_vote(chip->usb_suspend_votable,
+//						USER_EN_VOTER);
 	int online;
 
-	online = user_enabled && chip->usb_present && !chip->very_weak_charger;
+	online = chip->usb_present && !chip->very_weak_charger;
 
 	mutex_lock(&chip->usb_set_online_lock);
 	if (chip->usb_online != online) {
@@ -2640,7 +2690,12 @@ static int usb_suspend_vote_cb(struct votable *votable,
 	if ((strcmp(client, THERMAL_EN_VOTER) == 0)
 		|| (strcmp(client, POWER_SUPPLY_EN_VOTER) == 0)
 		|| (strcmp(client, USER_EN_VOTER) == 0)
-		|| (strcmp(client, FAKE_BATTERY_EN_VOTER) == 0))
+		|| (strcmp(client, FAKE_BATTERY_EN_VOTER) == 0)
+		|| (strcmp(client, OEM_DM_EN_VOTER) == 0)
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+		|| (strcmp(client, OEM_BATT_CARE_VOTER) == 0)
+#endif
+	)
 		smbchg_parallel_usb_check_ok(chip);
 
 	return rc;
@@ -3092,6 +3147,13 @@ static int smbchg_system_temp_level_set(struct smbchg_chip *chip,
 	}
 
 	if (chip->therm_lvl_sel == 0) {
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+		rc = vote(chip->fcc_votable, OEM_THERMAL_FCC_VOTER, false,
+					(int)chip->thermal_mitigation[chip->therm_lvl_sel]);
+		if (rc < 0) {
+			pr_err("Can't set FCC fcc_ma=%d rc=%d\n", thermal_icl_ma, rc);
+		}
+#else
 		rc = vote(chip->usb_icl_votable, THERMAL_ICL_VOTER, false, 0);
 		if (rc < 0)
 			pr_err("Couldn't disable USB thermal ICL vote rc=%d\n",
@@ -3101,9 +3163,17 @@ static int smbchg_system_temp_level_set(struct smbchg_chip *chip,
 		if (rc < 0)
 			pr_err("Couldn't disable DC thermal ICL vote rc=%d\n",
 				rc);
+#endif
 	} else {
 		thermal_icl_ma =
 			(int)chip->thermal_mitigation[chip->therm_lvl_sel];
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+		rc = vote(chip->fcc_votable, OEM_THERMAL_FCC_VOTER, true,
+					thermal_icl_ma);
+		if (rc < 0) {
+			pr_err("Can't set FCC fcc_ma=%d rc=%d\n", thermal_icl_ma, rc);
+		}
+#else
 		rc = vote(chip->usb_icl_votable, THERMAL_ICL_VOTER, true,
 					thermal_icl_ma);
 		if (rc < 0)
@@ -3113,6 +3183,7 @@ static int smbchg_system_temp_level_set(struct smbchg_chip *chip,
 					thermal_icl_ma);
 		if (rc < 0)
 			pr_err("Couldn't vote for DC thermal ICL rc=%d\n", rc);
+#endif
 	}
 
 	if (prev_therm_lvl == chip->thermal_levels - 1) {
@@ -4961,6 +5032,9 @@ static void handle_usb_removal(struct smbchg_chip *chip)
 		HVDCP_SHORT_DEGLITCH_VOTER, false, 0);
 	if (!chip->hvdcp_not_supported)
 		restore_from_hvdcp_detection(chip);
+
+	pr_debug("clear wakelock\n");
+	smbchg_relax(chip, OEM_DETECT_CHGER);
 }
 
 static bool is_usbin_uv_high(struct smbchg_chip *chip)
@@ -5039,6 +5113,9 @@ static void handle_usb_insertion(struct smbchg_chip *chip)
 		rc = enable_irq_wake(chip->aicl_done_irq);
 		chip->enable_aicl_wake = true;
 	}
+
+	pr_debug("set wakelock\n");
+	smbchg_stay_awake(chip, OEM_DETECT_CHGER);
 }
 
 void update_usb_status(struct smbchg_chip *chip, bool usb_present, bool force)
@@ -5057,6 +5134,10 @@ void update_usb_status(struct smbchg_chip *chip, bool usb_present, bool force)
 		chip->usb_present = usb_present;
 		handle_usb_removal(chip);
 	}
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	oem_batt_care_notification_check(chip);
+#endif
 
 	/* update FG */
 	set_property_on_fg(chip, POWER_SUPPLY_PROP_STATUS,
@@ -6043,6 +6124,7 @@ static void smbchg_external_power_changed(struct power_supply *psy)
 	int rc, current_limit = 0, soc;
 	enum power_supply_type usb_supply_type;
 	char *usb_type_name = "null";
+	enum power_supply_type type_from_usb_drv = POWER_SUPPLY_TYPE_UNKNOWN;
 
 	if (chip->bms_psy_name)
 		chip->bms_psy =
@@ -6077,11 +6159,14 @@ static void smbchg_external_power_changed(struct power_supply *psy)
 
 	rc = chip->usb_psy->get_property(chip->usb_psy,
 				POWER_SUPPLY_PROP_REAL_TYPE, &prop);
+	if (!rc)
+		type_from_usb_drv = prop.intval;
 
 	read_usb_type(chip, &usb_type_name, &usb_supply_type);
 
 	if (!rc && usb_supply_type == POWER_SUPPLY_TYPE_USB &&
 			prop.intval != POWER_SUPPLY_TYPE_USB &&
+			prop.intval != POWER_SUPPLY_TYPE_USB_DCP &&
 			is_usb_present(chip)) {
 		/* incorrect type detected */
 		pr_smb(PR_MISC,
@@ -6119,6 +6204,14 @@ static void smbchg_external_power_changed(struct power_supply *psy)
 
 	if (usb_supply_type != POWER_SUPPLY_TYPE_USB)
 		goto  skip_current_for_non_sdp;
+
+	else if (usb_supply_type == POWER_SUPPLY_TYPE_USB &&
+				(type_from_usb_drv == POWER_SUPPLY_TYPE_USB_DCP ||
+				 type_from_usb_drv == POWER_SUPPLY_TYPE_USB_CDP) &&
+					current_limit > CURRENT_500_MA) {
+		oem_smbchg_apsd_rerun(chip, 1);
+		goto skip_current_for_non_sdp;
+	}
 
 	pr_smb(PR_MISC, "usb type = %s current_limit = %d\n",
 			usb_type_name, current_limit);
@@ -6167,6 +6260,14 @@ static enum power_supply_property smbchg_battery_properties[] = {
 	POWER_SUPPLY_PROP_RESTRICTED_CHARGING,
 	POWER_SUPPLY_PROP_ALLOW_HVDCP3,
 	POWER_SUPPLY_PROP_MAX_PULSE_ALLOWED,
+	POWER_SUPPLY_PROP_OEM_CHARGING_ENABLED,
+	POWER_SUPPLY_PROP_OEM_THERMAL_LEVELS,
+	POWER_SUPPLY_PROP_OEM_OTG_ILIMIT_MIN_ENABLE,
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	POWER_SUPPLY_PROP_BATTERY_CARE_MODE,
+	POWER_SUPPLY_PROP_BATTERY_CARE_STATUS,
+	POWER_SUPPLY_PROP_BATTERY_CARE_NOTIFICATION,
+#endif
 };
 
 static int smbchg_battery_set_property(struct power_supply *psy,
@@ -6195,6 +6296,9 @@ static int smbchg_battery_set_property(struct power_supply *psy,
 		power_supply_changed(&chip->batt_psy);
 		break;
 	case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
+		if(oem_fact_get_option_bit(OEM_FACT_OPTION_ITEM_01, 3)){
+			break;
+		}
 		smbchg_system_temp_level_set(chip, val->intval);
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
@@ -6250,6 +6354,53 @@ static int smbchg_battery_set_property(struct power_supply *psy,
 			power_supply_changed(&chip->batt_psy);
 		}
 		break;
+	case POWER_SUPPLY_PROP_OEM_CHARGING_ENABLED:
+		rc = vote(chip->usb_suspend_votable, OEM_DM_EN_VOTER,
+				!val->intval, 0);
+		rc = vote(chip->dc_suspend_votable,  OEM_DM_EN_VOTER,
+				!val->intval, 0);
+		chip->oem_chg_enabled = val->intval;
+		schedule_work(&chip->usb_set_online_work);
+		break;
+	case POWER_SUPPLY_PROP_OEM_OTG_ILIMIT_MIN_ENABLE:
+		if (chip->oem_otg_min_enable != val->intval) {
+			if (val->intval) {
+				rc = oem_smbchg_otg_ilimit_min(chip);
+			} else {
+				rc = oem_smbchg_otg_ilimit_init(chip);
+			}
+		}
+		chip->oem_otg_min_enable = val->intval;
+		break;
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	case POWER_SUPPLY_PROP_BATTERY_CARE_MODE:
+		if (chip->oem_batt_care_mode != val->intval) {
+			chip->oem_batt_care_mode = val->intval;
+			oem_set_batt_care_mode(chip, val->intval);
+			power_supply_changed(&chip->batt_psy);
+		}
+		break;
+	case POWER_SUPPLY_PROP_BATTERY_CARE_STATUS:
+		chip->oem_batt_care_status = val->intval;
+		if (chip->oem_batt_care_status) {
+			rc = vote(chip->usb_suspend_votable, OEM_BATT_CARE_VOTER,
+						false, 0);
+			rc = vote(chip->dc_suspend_votable, OEM_BATT_CARE_VOTER,
+						false, 0);
+		}
+		break;
+	case POWER_SUPPLY_PROP_BATTERY_CARE_NOTIFICATION:
+		chip->oem_batt_care_notification = val->intval;
+		if (chip->oem_batt_care_notification == 0) {
+			get_current_time(&chip->start_time);
+			chip->connect_time = 0;
+			chip->total_connect_time = 0;
+			chip->lapsed_time = 0;
+			chip->oem_notification_flag = false;
+			chip->oem_capacity_flag = true;
+		}
+		break;
+#endif
 	default:
 		return -EINVAL;
 	}
@@ -6274,6 +6425,13 @@ static int smbchg_battery_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_RERUN_AICL:
 	case POWER_SUPPLY_PROP_RESTRICTED_CHARGING:
 	case POWER_SUPPLY_PROP_ALLOW_HVDCP3:
+	case POWER_SUPPLY_PROP_OEM_CHARGING_ENABLED:
+	case POWER_SUPPLY_PROP_OEM_OTG_ILIMIT_MIN_ENABLE:
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	case POWER_SUPPLY_PROP_BATTERY_CARE_MODE:
+	case POWER_SUPPLY_PROP_BATTERY_CARE_STATUS:
+	case POWER_SUPPLY_PROP_BATTERY_CARE_NOTIFICATION:
+#endif
 		rc = 1;
 		break;
 	default:
@@ -6341,6 +6499,26 @@ static int smbchg_battery_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_RESTRICTED_CHARGING:
 		val->intval = (int)chip->restricted_charging;
 		break;
+	case POWER_SUPPLY_PROP_OEM_CHARGING_ENABLED:
+		val->intval = chip->oem_chg_enabled;;
+		break;
+	case POWER_SUPPLY_PROP_OEM_THERMAL_LEVELS:
+		val->intval = chip->thermal_levels;
+		break;
+	case POWER_SUPPLY_PROP_OEM_OTG_ILIMIT_MIN_ENABLE:
+		val->intval = chip->oem_otg_min_enable;
+		break;
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	case POWER_SUPPLY_PROP_BATTERY_CARE_MODE:
+		val->intval = chip->oem_batt_care_mode;
+		break;
+	case POWER_SUPPLY_PROP_BATTERY_CARE_STATUS:
+		val->intval = chip->oem_batt_care_status;
+		break;
+	case POWER_SUPPLY_PROP_BATTERY_CARE_NOTIFICATION:
+		val->intval = chip->oem_batt_care_notification;
+		break;
+#endif
 	/* properties from fg */
 	case POWER_SUPPLY_PROP_CAPACITY:
 		val->intval = get_prop_batt_capacity(chip);
@@ -6778,8 +6956,19 @@ static irqreturn_t usbin_ov_handler(int irq, void *_chip)
 		chip->usb_ov_det = false;
 		/* If USB is present, then handle the USB insertion */
 		usb_present = is_usb_present(chip);
-		if (usb_present)
+
+		if (usb_present) {
+			if (chip->usb_psy) {
+				pr_smb(PR_MISC, "setting usb psy health UNKNOWN\n");
+				rc = power_supply_set_health_state(chip->usb_psy,
+						POWER_SUPPLY_HEALTH_UNKNOWN);
+				if (rc < 0)
+					pr_smb(PR_STATUS,
+						"usb psy does not allow updating prop %d rc = %d\n",
+						POWER_SUPPLY_HEALTH_UNKNOWN, rc);
+			}
 			update_usb_status(chip, usb_present, false);
+		}
 	}
 out:
 	return IRQ_HANDLED;
@@ -6868,6 +7057,8 @@ static irqreturn_t usbin_uv_handler(int irq, void *_chip)
 		if (rc)
 			pr_err("Couldn't set health on usb psy rc:%d\n", rc);
 		schedule_work(&chip->usb_set_online_work);
+
+		oem_smbchg_apsd_rerun(chip, 0);
 	}
 
 	smbchg_wipower_check(chip);
@@ -7460,6 +7651,12 @@ static int smbchg_hw_init(struct smbchg_chip *chip)
 		}
 	}
 
+	/* disable current compensation */
+	rc = oem_current_comp_disable(chip);
+	if (rc < 0) {
+		pr_err("Couldn't disable current compensation rc = %d\n", rc);
+	}
+
 	/* make the buck switch faster to prevent some vbus oscillation */
 	rc = smbchg_sec_masked_write(chip,
 			chip->usb_chgpth_base + TR_8OR32B,
@@ -7607,6 +7804,8 @@ static int smbchg_hw_init(struct smbchg_chip *chip)
 			return rc;
 		}
 	}
+
+	oem_smbchg_otg_ilimit_init(chip);
 
 	if (chip->schg_version == QPNP_SCHG_LITE) {
 		/* enable OTG hiccup mode */
@@ -7972,6 +8171,22 @@ static int smb_parse_dt(struct smbchg_chip *chip)
 	chip->cfg_override_usb_current = of_property_read_bool(node,
 				"qcom,override-usb-current");
 
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	of_property_read_u32(chip->spmi->dev.of_node,
+					"oem,batt-care-mv",
+					&chip->oem_batt_care_mv);
+	of_property_read_u32(chip->spmi->dev.of_node,
+					"oem,batt-care-comp",
+					&chip->oem_batt_care_comp);
+
+	get_current_time(&chip->start_time);
+	chip->connect_time = 0;
+	chip->lapsed_time = 0;
+	chip->total_connect_time = 0;
+	chip->oem_notification_flag = false;
+	chip->oem_capacity_flag = true;
+#endif
+
 	return 0;
 }
 
@@ -8048,8 +8263,8 @@ static int smbchg_request_irqs(struct smbchg_chip *chip)
 				(IRQF_TRIGGER_RISING | IRQF_ONESHOT), rc);
 			disable_irq_nosync(chip->taper_irq);
 			REQUEST_IRQ(chip, spmi_resource, chip->chg_term_irq,
-				"chg-tcc-thr", chg_term_handler,
-				(IRQF_TRIGGER_RISING | IRQF_ONESHOT), rc);
+				"chg-tcc-thr", chg_term_handler, flags, rc);
+//				(IRQF_TRIGGER_RISING | IRQF_ONESHOT), rc);
 			REQUEST_IRQ(chip, spmi_resource, chip->recharge_irq,
 				"chg-rechg-thr", recharge_handler, flags, rc);
 			REQUEST_IRQ(chip, spmi_resource, chip->fastchg_irq,
@@ -8426,6 +8641,170 @@ static void rerun_hvdcp_det_if_necessary(struct smbchg_chip *chip)
 	}
 }
 
+/*-------*/
+static int oem_smbchg_apsd_rerun(struct smbchg_chip *chip, bool force_exec)
+{
+	int rc;
+	bool hvdcp_present = is_hvdcp_present(chip);
+
+	pr_debug("hvdcp_present = %d \n", hvdcp_present);
+	if (hvdcp_present || force_exec) {
+		/* re-run APSD */
+		pr_debug("APSD RE-RUN\n");
+		rc = smbchg_masked_write(chip, chip->usb_chgpth_base + USB_CMD_APSD,
+						APSD_RERUN, APSD_RERUN);
+	}
+	return rc;
+}
+
+#define SL_CHG_I_COMP_MASK	SMB_MASK(1, 0)
+static int oem_current_comp_disable(struct smbchg_chip *chip)
+{
+	int rc;
+	u8 val = 0;
+
+	rc = smbchg_sec_masked_write(chip, chip->chgr_base + CHGR_CCMP_CFG,
+						SL_CHG_I_COMP_MASK, val);
+
+	return rc;
+}
+
+#define OTG_ICFG_REG				0xF3
+#define OTG_ILIMIT_750MA		0x02
+#define OTG_ILIMIT_250MA		0x00
+#define OTG_ILIMIT_MASK			SMB_MASK(1, 0)
+static int oem_smbchg_otg_ilimit_init(struct smbchg_chip *chip)
+{
+	int rc;
+
+	rc = smbchg_sec_masked_write(chip, chip->otg_base + OTG_ICFG_REG,
+			OTG_ILIMIT_MASK, OTG_ILIMIT_750MA);
+	if (rc < 0) {
+		dev_err(chip->dev,
+			"Couldn't set otg ilimit rc = %d\n", rc);
+	}
+
+	return rc;
+}
+
+static int oem_smbchg_otg_ilimit_min(struct smbchg_chip *chip)
+{
+	int rc;
+
+	rc = smbchg_sec_masked_write(chip, chip->otg_base + OTG_ICFG_REG,
+			OTG_ILIMIT_MASK, OTG_ILIMIT_250MA);
+	if (rc < 0) {
+		dev_err(chip->dev,
+			"Couldn't set otg ilimit rc = %d\n", rc);
+	}
+
+	return rc;
+}
+
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+static void oem_set_batt_care_mode(struct smbchg_chip *chip, bool enable)
+{
+	int rc;
+	int vfloat, vfloat_comp;
+
+	rc = vote(chip->usb_suspend_votable, OEM_BATT_CARE_VOTER,
+				true, 0);
+	rc = vote(chip->dc_suspend_votable, OEM_BATT_CARE_VOTER,
+				true, 0);
+
+	if (enable) {
+		vfloat = chip->oem_batt_care_mv;
+		vfloat_comp = chip->oem_batt_care_comp;
+	} else {
+		OF_PROP_READ(chip, vfloat, "float-voltage-mv", rc, 1);
+		vfloat_comp = chip->float_voltage_comp;
+	}
+
+	rc = smbchg_float_voltage_comp_set(chip, vfloat_comp);
+	rc = smbchg_float_voltage_set(chip, vfloat);
+
+	set_property_on_fg(chip, POWER_SUPPLY_PROP_HEALTH,
+			get_prop_batt_health(chip));
+
+	if (chip->oem_batt_care_mode && !chip->oem_batt_care_status) {
+		return;
+	}
+
+	rc = vote(chip->usb_suspend_votable, OEM_BATT_CARE_VOTER,
+				false, 0);
+	rc = vote(chip->dc_suspend_votable, OEM_BATT_CARE_VOTER,
+				false, 0);
+}
+
+#define THRESHOLD_CAPASITY				30
+#define LAPSED_THRESHOLD_TIME			(2 * 7 * 24 * 60 * 60) //two weeks
+static bool oem_batt_care_capacity_check(struct smbchg_chip *chip)
+{
+	int soc;
+
+	soc = get_prop_batt_capacity(chip);
+	if (soc <= THRESHOLD_CAPASITY) {
+		chip->oem_capacity_flag = false;
+	}
+
+	if (chip->lapsed_time > LAPSED_THRESHOLD_TIME &&
+			 chip->oem_capacity_flag) {
+		return true;
+	}
+
+	return false;
+}
+
+#define TOTAL_CONNECT_THRESHOLD_TIME	(12 * 60 * 60) * 14 //Total connect time for two weeks
+static bool oem_batt_care_connect_time_check(struct smbchg_chip *chip)
+{
+	if (chip->lapsed_time > LAPSED_THRESHOLD_TIME &&
+			chip->total_connect_time > TOTAL_CONNECT_THRESHOLD_TIME) {
+		return true;
+	}
+
+	return false;
+}
+
+#define START_THRESHOLD_TIME			(10 * 365 * 24 * 60 * 60) //Ten years
+static void oem_batt_care_notification_check(struct smbchg_chip *chip)
+{
+	if (chip->usb_present) {
+		get_current_time(&chip->insertion_time);
+		chip->lapsed_time = chip->insertion_time - chip->start_time;
+
+		chip->oem_notification_flag |= oem_batt_care_capacity_check(chip);
+	} else {
+		get_current_time(&chip->removal_time);
+		chip->connect_time = chip->removal_time - chip->insertion_time;
+		chip->total_connect_time = chip->total_connect_time + chip->connect_time;
+		chip->lapsed_time = chip->removal_time - chip->start_time;
+
+		chip->oem_notification_flag |= oem_batt_care_connect_time_check(chip);
+	}
+
+	pr_debug("start_time:%li, insertion_time:%li, removal_time:%li\n",
+				chip->start_time, chip->insertion_time, chip->removal_time);
+	pr_debug("lapsed_time:%li, connect_time:%li, total_connect_time:%li\n",
+				chip->lapsed_time, chip->connect_time, chip->total_connect_time);
+
+	if (chip->oem_notification_flag && !chip->oem_batt_care_notification) {
+		chip->oem_batt_care_notification = chip->oem_notification_flag;
+		power_supply_changed(&chip->batt_psy);
+	}
+
+	if (chip->lapsed_time > LAPSED_THRESHOLD_TIME &&
+			!chip->oem_notification_flag) {
+		pr_info("Unattainment of notification conditions, time measurement start again.");
+		get_current_time(&chip->start_time);
+		chip->total_connect_time = 0;
+	}
+
+	pr_debug("oem_batt_care_notification:%d\n", chip->oem_batt_care_notification);
+}
+#endif
+/*-------*/
+
 static int smbchg_probe(struct spmi_device *spmi)
 {
 	int rc;
@@ -8616,6 +8995,8 @@ static int smbchg_probe(struct spmi_device *spmi)
 		dev_err(&spmi->dev, "Unable to parse DT nodes: %d\n", rc);
 		goto votables_cleanup;
 	}
+
+	chip->oem_chg_enabled = 1;
 
 	rc = smbchg_regulator_init(chip);
 	if (rc) {

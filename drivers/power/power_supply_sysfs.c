@@ -1,4 +1,10 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
+/*
  *  Sysfs interface for the universal power supply monitor class
  *
  *  Copyright © 2007  David Woodhouse <dwmw2@infradead.org>
@@ -48,6 +54,9 @@ static ssize_t power_supply_show_property(struct device *dev,
 		"USB_CDP", "USB_ACA", "USB_HVDCP", "USB_HVDCP_3", "USB_PD",
 		"Wireless", "USB_FLOAT", "BMS", "Parallel", "Main", "Wipower",
 		"TYPEC", "TYPEC_UFP", "TYPEC_DFP"
+#ifdef CONFIG_OEM_HKADC
+		, "hkadc"
+#endif
 	};
 	static char *status_text[] = {
 		"Unknown", "Charging", "Discharging", "Not charging", "Full"
@@ -231,6 +240,18 @@ static struct device_attribute power_supply_attrs[] = {
 	POWER_SUPPLY_ATTR(scope),
 	POWER_SUPPLY_ATTR(charge_term_current),
 	POWER_SUPPLY_ATTR(calibrate),
+	/* OEM added of type `int' */
+#ifdef CONFIG_OEM_HKADC
+	POWER_SUPPLY_ATTR(camera_therm),
+	POWER_SUPPLY_ATTR(substrate_therm),
+	POWER_SUPPLY_ATTR(usb_therm),
+	POWER_SUPPLY_ATTR(pa_therm),
+	POWER_SUPPLY_ATTR(xo_therm),
+#endif
+#ifdef CONFIG_OEM_BMS
+	POWER_SUPPLY_ATTR(bms_batt_status),
+	POWER_SUPPLY_ATTR(bms_fact_setting),
+#endif
 	/* Local extensions */
 	POWER_SUPPLY_ATTR(usb_hc),
 	POWER_SUPPLY_ATTR(usb_otg),
@@ -307,6 +328,14 @@ static struct device_attribute power_supply_attrs[] = {
 	POWER_SUPPLY_ATTR(connector_health),
 	POWER_SUPPLY_ATTR(hw_current_max),
 	POWER_SUPPLY_ATTR(real_type),
+	POWER_SUPPLY_ATTR(oem_charging_enabled),
+	POWER_SUPPLY_ATTR(oem_thermal_levels),
+	POWER_SUPPLY_ATTR(oem_otg_ilimit_min_enable),
+#ifdef CONFIG_OEM_BATT_CARE_MODE
+	POWER_SUPPLY_ATTR(battery_care_mode),
+	POWER_SUPPLY_ATTR(battery_care_status),
+	POWER_SUPPLY_ATTR(battery_care_notification),
+#endif
 	/* Local extensions of type int64_t */
 	POWER_SUPPLY_ATTR(charge_counter_ext),
 	/* Properties of type `const char *' */
