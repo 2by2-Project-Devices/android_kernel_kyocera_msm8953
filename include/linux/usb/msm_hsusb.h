@@ -15,6 +15,14 @@
  *
  */
 
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
+
 #ifndef __ASM_ARCH_MSM_HSUSB_H
 #define __ASM_ARCH_MSM_HSUSB_H
 
@@ -121,8 +129,13 @@ enum msm_usb_phy_type {
 };
 
 #define IDEV_CHG_MAX	1500
+#define IDEV_CHG_MIN	500
 #define IUNIT		100
+#ifdef CONFIG_KC_HVDCP_MAX_CURRENT_MA
+#define IDEV_HVDCP_CHG_MAX	CONFIG_KC_HVDCP_MAX_CURRENT_MA
+#else
 #define IDEV_HVDCP_CHG_MAX	1800
+#endif
 
 /**
  * Different states involved in USB charger detection.
@@ -455,6 +468,8 @@ struct msm_otg {
 	struct workqueue_struct *otg_wq;
 	struct delayed_work chg_work;
 	struct delayed_work id_status_work;
+	struct delayed_work check_ta_work;
+	struct delayed_work check_wake_lock_work;
 	enum usb_chg_state chg_state;
 	enum usb_chg_type chg_type;
 	u8 dcd_retries;

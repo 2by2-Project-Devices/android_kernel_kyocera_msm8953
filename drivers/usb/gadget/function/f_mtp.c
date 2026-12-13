@@ -3,6 +3,8 @@
  *
  * Copyright (C) 2010 Google, Inc.
  * Author: Mike Lockwood <lockwood@android.com>
+ * Copyright (C) 2011 Sony Ericsson Mobile Communications AB.
+ * Copyright (C) 2012 Sony Mobile Communications AB.
  *
  * This software is licensed under the terms of the GNU General Public
  * License version 2, as published by the Free Software Foundation, and
@@ -13,6 +15,17 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  *
+ */
+
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2012 KYOCERA Corporation
+ * (C) 2013 KYOCERA Corporation
+ * (C) 2014 KYOCERA Corporation
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
  */
 
 /* #define DEBUG */
@@ -39,6 +52,8 @@
 #include <linux/usb/f_mtp.h>
 #include <linux/configfs.h>
 #include <linux/usb/composite.h>
+
+#include <linux/switch.h>
 
 #include "configfs.h"
 
@@ -120,6 +135,7 @@ struct mtp_dev {
 	struct workqueue_struct *wq;
 	struct work_struct send_file_work;
 	struct work_struct receive_file_work;
+	struct work_struct vendor_req_work;
 	struct file *xfer_file;
 	loff_t xfer_file_offset;
 	int64_t xfer_file_length;
@@ -139,6 +155,11 @@ struct mtp_dev {
 	unsigned int mtp_tx_req_len;
 	unsigned int mtp_tx_reqs;
 	bool is_ptp;
+
+	/* vendor_req (1 char), vendor_data (20 chars) */
+	unsigned char vendor_req[1 + 20];
+	struct switch_dev	*sdev;
+	uint32_t vendor_req_no;
 };
 
 static struct usb_interface_descriptor mtp_interface_desc = {
@@ -344,40 +365,6 @@ struct mtp_ext_config_desc_function {
 	__u8	reserved[6];
 };
 
-/* MTP Extended Configuration Descriptor */
-struct ext_mtp_desc {
-	struct mtp_ext_config_desc_header	header;
-	struct mtp_ext_config_desc_function    function;
-};
-
-struct ext_mtp_desc  mtp_ext_config_desc = {
-	.header = {
-		.dwLength = __constant_cpu_to_le32(sizeof(mtp_ext_config_desc)),
-		.bcdVersion = __constant_cpu_to_le16(0x0100),
-		.wIndex = __constant_cpu_to_le16(4),
-		.bCount = __constant_cpu_to_le16(1),
-	},
-	.function = {
-		.bFirstInterfaceNumber = 0,
-		.bInterfaceCount = 1,
-		.compatibleID = { 'M', 'T', 'P' },
-	},
-};
-
-struct ext_mtp_desc ptp_ext_config_desc = {
-	.header = {
-		.dwLength = cpu_to_le32(sizeof(mtp_ext_config_desc)),
-		.bcdVersion = cpu_to_le16(0x0100),
-		.wIndex = cpu_to_le16(4),
-		.bCount = cpu_to_le16(1),
-	},
-	.function = {
-		.bFirstInterfaceNumber = 0,
-		.bInterfaceCount = 1,
-		.compatibleID = { 'P', 'T', 'P' },
-	},
-};
-
 struct mtp_device_status {
 	__le16	wLength;
 	__le16	wCode;
@@ -509,6 +496,31 @@ static void mtp_complete_intr(struct usb_ep *ep, struct usb_request *req)
 	mtp_req_put(dev, &dev->intr_idle, req);
 
 	wake_up(&dev->intr_wq);
+}
+
+static void mtp_complete_req_out(struct usb_ep *ep, struct usb_request *req)
+{
+        struct mtp_dev *dev = ep->driver_data;
+
+	req->complete = NULL;
+
+	if (!strncmp(req->buf, &dev->vendor_req[1], 19)) {
+		dev->vendor_req_no = 1;
+		queue_work(dev->wq, &dev->vendor_req_work);
+	} else {
+		printk(KERN_INFO "mtp request error\n");
+	}
+}
+
+static void vendor_req_work(struct work_struct *data)
+{
+	struct mtp_dev *dev = _mtp_dev;
+
+	if (dev->vendor_req_no == 1) {
+		switch_set_state(dev->sdev, 0);
+		switch_set_state(dev->sdev, 2);
+		dev->vendor_req_no = 0;
+	}
 }
 
 static int mtp_create_bulk_endpoints(struct mtp_dev *dev,
@@ -818,6 +830,11 @@ static void send_file_work(struct work_struct *data)
 	offset = dev->xfer_file_offset;
 	count = dev->xfer_file_length;
 
+	if (count < 0) {
+		dev->xfer_result = -EINVAL;
+		return;
+	}
+
 	DBG(cdev, "send_file_work(%lld %lld)\n", offset, count);
 
 	if (dev->xfer_send_header) {
@@ -911,6 +928,9 @@ static void send_file_work(struct work_struct *data)
 	if (req)
 		mtp_req_put(dev, &dev->tx_idle, req);
 
+	if (dev->state == STATE_OFFLINE)
+		r = -EIO;
+
 	DBG(cdev, "send_file_work returning %d state:%d\n", r, dev->state);
 	/* write the result */
 	dev->xfer_result = r;
@@ -936,6 +956,14 @@ static void receive_file_work(struct work_struct *data)
 	filp = dev->xfer_file;
 	offset = dev->xfer_file_offset;
 	count = dev->xfer_file_length;
+
+	if (dev->state == STATE_OFFLINE)
+		r = -EIO;
+
+	if (count < 0) {
+		dev->xfer_result = -EINVAL;
+		return;
+	}
 
 	DBG(cdev, "receive_file_work(%lld)\n", count);
 	if (!IS_ALIGNED(count, dev->ep_out->maxpacket))
@@ -1313,24 +1341,59 @@ static int mtp_ctrlrequest(struct usb_composite_dev *cdev,
 		DBG(cdev, "vendor request: %d index: %d value: %d length: %d\n",
 			ctrl->bRequest, w_index, w_value, w_length);
 
-		if (ctrl->bRequest == 1
-				&& (ctrl->bRequestType & USB_DIR_IN)
-				&& (w_index == 4 || w_index == 5)) {
-			if (!dev->is_ptp) {
-				value = (w_length <
-						sizeof(mtp_ext_config_desc) ?
-						w_length :
-						sizeof(mtp_ext_config_desc));
-				memcpy(cdev->req->buf, &mtp_ext_config_desc,
-									value);
-			} else {
-				value = (w_length <
-						sizeof(ptp_ext_config_desc) ?
-						w_length :
-						sizeof(ptp_ext_config_desc));
-				memcpy(cdev->req->buf, &ptp_ext_config_desc,
-									value);
+		if((ctrl->bRequest == 1) &&
+				(ctrl->bRequestType & USB_DIR_IN) && (w_index == 4)) {
+			int total = 0;
+			int func_num = 0;
+			int interface_num = 0;
+			struct mtp_ext_config_desc_header *head;
+			struct mtp_ext_config_desc_function *func;
+			struct usb_configuration *cfg;
+			struct usb_function *f;
+
+			head = (struct mtp_ext_config_desc_header *)
+				cdev->req->buf;
+			func = (struct mtp_ext_config_desc_function *)
+				(head + 1);
+
+			/* zero clear */
+			memset(cdev->req->buf, 0x00, USB_COMP_EP0_BUFSIZ);
+
+			list_for_each_entry(cfg, &cdev->configs, list) {
+
+				list_for_each_entry(f, &cfg->functions, list) {
+					if (!f)
+						break;
+
+					interface_num++;
+					func->bFirstInterfaceNumber = func_num;
+					func->bInterfaceCount = 1;
+					if (!strncmp(f->name, "mtp", 3)) {
+						memcpy(func->compatibleID,
+								"MTP", 3);
+						VDBG(cdev,
+								"MTP interface found."
+								"Interface_num: %d.\n",
+								interface_num);
+					}
+					func++;
+					func_num++;
+				}
 			}
+
+			total = sizeof(*head) + (sizeof(*func) * func_num);
+
+			/* header section */
+			head->dwLength = total;
+			head->bcdVersion = __constant_cpu_to_le16(0x0100);
+			head->wIndex = __constant_cpu_to_le16(4);
+			head->bCount = func_num;
+			value = min(w_length, (u16)total);
+		} else if ((ctrl->bRequest == dev->vendor_req[0]) &&
+				((ctrl->bRequestType & USB_DIR_IN) ==  USB_DIR_OUT)) {
+			cdev->gadget->ep0->driver_data = dev;
+			cdev->req->complete = mtp_complete_req_out;
+			value = w_length;
 		}
 	} else if ((ctrl->bRequestType & USB_TYPE_MASK) == USB_TYPE_CLASS) {
 		DBG(cdev, "class request: %d index: %d value: %d length: %d\n",
@@ -1718,7 +1781,9 @@ static int __mtp_setup(struct mtp_instance *fi_mtp)
 	}
 	INIT_WORK(&dev->send_file_work, send_file_work);
 	INIT_WORK(&dev->receive_file_work, receive_file_work);
+	INIT_WORK(&dev->vendor_req_work, vendor_req_work);
 
+	dev->vendor_req_no = 0;
 	_mtp_dev = dev;
 
 	ret = misc_register(&mtp_device);
@@ -1737,16 +1802,62 @@ err1:
 	return ret;
 }
 
-static int mtp_setup(void)
+static int mtp_kc_setup(struct switch_dev	*sdevice)
 {
-	return __mtp_setup(NULL);
+	struct mtp_dev *dev;
+	int ret;
+
+	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+	if (!dev)
+		return -ENOMEM;
+
+	spin_lock_init(&dev->lock);
+	init_waitqueue_head(&dev->read_wq);
+	init_waitqueue_head(&dev->write_wq);
+	init_waitqueue_head(&dev->intr_wq);
+	atomic_set(&dev->open_excl, 0);
+	atomic_set(&dev->ioctl_excl, 0);
+	INIT_LIST_HEAD(&dev->tx_idle);
+	INIT_LIST_HEAD(&dev->intr_idle);
+
+	dev->wq = create_singlethread_workqueue("f_mtp");
+	if (!dev->wq) {
+		ret = -ENOMEM;
+		goto err1;
+	}
+	INIT_WORK(&dev->send_file_work, send_file_work);
+	INIT_WORK(&dev->receive_file_work, receive_file_work);
+	INIT_WORK(&dev->vendor_req_work, vendor_req_work);
+
+	dev->vendor_req_no = 0;
+	dev->sdev = sdevice;
+	_mtp_dev = dev;
+
+	ret = misc_register(&mtp_device);
+	if (ret)
+		goto err2;
+
+	mtp_debugfs_init();
+	return 0;
+
+err2:
+	destroy_workqueue(dev->wq);
+err1:
+	_mtp_dev = NULL;
+	kfree(dev);
+	printk(KERN_ERR "mtp gadget driver failed to initialize\n");
+	return ret;
+}
+
+static int mtp_setup(struct switch_dev	*sdevice)
+{
+	return mtp_kc_setup(sdevice);
 }
 
 static int mtp_setup_configfs(struct mtp_instance *fi_mtp)
 {
 	return __mtp_setup(fi_mtp);
 }
-
 
 static void mtp_cleanup(void)
 {
@@ -1760,6 +1871,10 @@ static void mtp_cleanup(void)
 	destroy_workqueue(dev->wq);
 	_mtp_dev = NULL;
 	kfree(dev);
+}
+
+static char* mtp_get_vendor_reqp(void) {
+	return _mtp_dev ? _mtp_dev->vendor_req : NULL;
 }
 
 static struct mtp_instance *to_mtp_instance(struct config_item *item)

@@ -14,6 +14,14 @@
  * GNU General Public License for more details.
  *
  */
+
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
+
 #ifndef	__LINUX_USB_ANDROID_H
 #define	__LINUX_USB_ANDROID_H
 
@@ -30,6 +38,8 @@ enum android_function_index {
 	ANDROID_QDSS_BAM,
 	ANDROID_SERIAL,
 	ANDROID_SERIAL_CONFIG2,
+	ANDROID_KC_SERIAL,
+	ANDROID_NMEA,
 	ANDROID_CCID,
 	ANDROID_ACM,
 	ANDROID_MTP,
@@ -78,6 +88,10 @@ static enum android_function_index name_to_func_idx(const char *name)
 		return ANDROID_SERIAL;
 	if (!strncasecmp("SERIAL_CONFIG2", name, FUNC_NAME_LEN))
 		return ANDROID_SERIAL_CONFIG2;
+	if (!strncasecmp("KC_SERIAL", name, FUNC_NAME_LEN))
+		return ANDROID_KC_SERIAL;
+	if (!strncasecmp("NMEA", name, FUNC_NAME_LEN))
+		return ANDROID_NMEA;
 	if (!strncasecmp("CCID", name, FUNC_NAME_LEN))
 		return ANDROID_CCID;
 	if (!strncasecmp("ACM", name, FUNC_NAME_LEN))

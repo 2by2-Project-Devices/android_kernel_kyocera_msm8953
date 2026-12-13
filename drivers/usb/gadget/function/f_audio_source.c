@@ -14,6 +14,11 @@
  *
  */
 
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
+
 #include <asm/dma.h>
 #include <linux/dma-mapping.h>
 #include <linux/device.h>
@@ -742,6 +747,7 @@ audio_unbind(struct usb_configuration *c, struct usb_function *f)
 
 static void audio_pcm_playback_start(struct audio_dev *audio)
 {
+	msleep(200);
 	audio->start_time = ktime_get();
 	audio->frames_sent = 0;
 	audio_send(audio);

@@ -193,6 +193,17 @@
  * of the Gadget, USB Mass Storage, and SCSI protocols.
  */
 
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2011 KYOCERA Corporation
+ * (C) 2012 KYOCERA Corporation
+ * (C) 2013 KYOCERA Corporation
+ * (C) 2014 KYOCERA Corporation
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 /* #define VERBOSE_DEBUG */
 /* #define DUMP_MSGS */
@@ -219,6 +230,8 @@
 #include <linux/usb/gadget.h>
 #include <linux/usb/composite.h>
 
+#include <linux/switch.h>
+
 #include "gadget_chips.h"
 #include "configfs.h"
 
@@ -229,6 +242,16 @@
 #define FSG_DRIVER_VERSION	"2009/09/11"
 
 static const char fsg_string_interface[] = "Mass Storage";
+
+#define VENDOR_NAME		"KYOCERA"
+#define PRODUCT_NAME		"MSS"
+#define RELEASE_NO		0x0100
+#define KC_VENDOR_NAME		"change_mode"
+
+#define FSG_NO_INTR_EP 1
+#define FSG_NO_DEVICE_STRINGS    1
+#define FSG_NO_OTG               1
+#define FSG_NO_INTR_EP           1
 
 #include "storage_common.h"
 #include "f_mass_storage.h"
@@ -330,6 +353,13 @@ struct fsg_common {
 	char name[FSG_MAX_LUNS][LUN_NAME_LEN];
 	struct kref		ref;
 	struct timer_list	vfs_timer;
+
+	#ifndef FEATURE_KYOCERA_DATA_QCOM
+	/* vendor_cmd (1 char), vendor_data (16 chars) */
+	unsigned char vendor_data[1 + 16];
+	unsigned char vendor_data2[1 + 16];
+#endif /* FEATURE_KYOCERA_DATA_QCOM */
+	struct switch_dev       *sdev;
 };
 
 struct fsg_dev {
@@ -2220,6 +2250,35 @@ static int do_scsi_command(struct fsg_common *common)
 		/* Fall through */
 
 	default:
+		if (common->cmnd[0] == common->vendor_data[0]) {
+			common->data_size_from_cmnd = 0;
+			/* check cmd */
+			if (!strncmp(&common->cmnd[1], &common->vendor_data[1], 15)) {
+				if (fsg_is_set(common)) {
+					switch_set_state(common->sdev, 0);
+					switch_set_state(common->sdev, 1);
+					reply = 0;
+				}
+				else {
+					printk(KERN_ERR "fsg is not set\n");
+					reply = -EINVAL;
+				}
+			} else if(!strncmp(&common->cmnd[1], &common->vendor_data2[1], 15)) {
+				if (fsg_is_set(common)) {
+	                switch_set_state(common->sdev, 0);
+					switch_set_state(common->sdev, 2);
+					reply = 0;
+				}
+				else {
+					printk(KERN_ERR "fsg is not set\n");
+					reply = -EINVAL;
+				}
+			} else {
+				printk(KERN_ERR "check_cmd error!!\n");
+				reply = -EINVAL;
+			}
+			break;
+		}
 unknown_cmnd:
 		common->data_size_from_cmnd = 0;
 		sprintf(unknown, "Unknown x%02x", common->cmnd[0]);
@@ -3227,6 +3286,10 @@ int fsg_common_create_luns(struct fsg_common *common, struct fsg_config *cfg)
 	char buf[8]; /* enough for 100000000 different numbers, decimal */
 	int i, rc;
 
+	cfg->vendor_name = VENDOR_NAME;
+	cfg->product_name = PRODUCT_NAME;
+	cfg->release = RELEASE_NO;
+
 	for (i = 0; i < common->nluns; ++i) {
 		snprintf(buf, sizeof(buf), "lun%d", i);
 		rc = fsg_common_create_lun(common, &cfg->luns[i], i, buf, NULL);
@@ -3371,7 +3434,7 @@ static int fsg_bind(struct usb_configuration *c, struct usb_function *f)
 					  fsg->common->can_stall);
 		if (ret)
 			return ret;
-		fsg_common_set_inquiry_string(fsg->common, NULL, NULL);
+		fsg_common_set_inquiry_string(fsg->common, VENDOR_NAME, PRODUCT_NAME);
 		ret = fsg_common_run_thread(fsg->common);
 		if (ret)
 			return ret;
@@ -3855,6 +3918,29 @@ static void fsg_free(struct usb_function *f)
 	mutex_unlock(&opts->lock);
 
 	kfree(fsg);
+}
+
+int set_vendor_cmd_1(const char *buf, struct fsg_common *common)
+{
+	if(common->vendor_data == NULL)
+		return -EINVAL;
+
+	return sscanf(buf, "%2x%16s", (unsigned int*)&common->vendor_data,
+		&common->vendor_data[1]);
+}
+
+int set_vendor_cmd_2(const char *buf, struct fsg_common *common)
+{
+	if(common->vendor_data == NULL)
+		return -EINVAL;
+
+	return sscanf(buf, "%2x%16s", (unsigned int*)&common->vendor_data2,
+		&common->vendor_data2[1]);
+}
+
+void set_vendor_sdev(struct fsg_common *common, struct switch_dev *sdevice)
+{
+	common->sdev = sdevice;
 }
 
 static struct usb_function *fsg_alloc(struct usb_function_instance *fi)

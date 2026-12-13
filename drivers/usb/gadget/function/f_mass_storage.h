@@ -1,6 +1,13 @@
 #ifndef USB_F_MASS_STORAGE_H
 #define USB_F_MASS_STORAGE_H
 
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
+
 #include <linux/usb/composite.h>
 #include "storage_common.h"
 
@@ -113,7 +120,7 @@ struct fsg_config {
 
 	const char *vendor_name;		/*  8 characters or less */
 	const char *product_name;		/* 16 characters or less */
-
+	u16   release;
 	char			can_stall;
 	unsigned int		fsg_num_buffers;
 };
@@ -164,4 +171,10 @@ void fsg_config_from_params(struct fsg_config *cfg,
 			    unsigned int fsg_num_buffers);
 int fsg_sysfs_update(struct fsg_common *common, struct device *dev,
 				bool create);
+
+int set_vendor_cmd_1(const char *buf, struct fsg_common *common);
+
+int set_vendor_cmd_2(const char *buf, struct fsg_common *common);
+
+void set_vendor_sdev(struct fsg_common *common, struct switch_dev *sdevice);
 #endif /* USB_F_MASS_STORAGE_H */
