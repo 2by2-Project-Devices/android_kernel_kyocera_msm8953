@@ -1,4 +1,9 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
+/*
  * Copyright (c) 2015-2016, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -181,9 +186,9 @@
 	rpm-regulator-ldoa10 {
 		status = "okay";
 		pm8937_l10: regulator-l10 {
-			regulator-min-microvolt = <2800000>;
-			regulator-max-microvolt = <3000000>;
-			qcom,init-voltage = <2800000>;
+			regulator-min-microvolt = <3100000>;
+			regulator-max-microvolt = <3100000>;
+			qcom,init-voltage = <3100000>;
 			status = "okay";
 		};
 	};
@@ -221,9 +226,9 @@
 	rpm-regulator-ldoa14 {
 		status = "okay";
 		pm8937_l14: regulator-l14 {
-			regulator-min-microvolt = <1800000>;
-			regulator-max-microvolt = <3300000>;
-			qcom,init-voltage = <1800000>;
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+			qcom,init-voltage = <2950000>;
 			status = "okay";
 		};
 	};
@@ -251,9 +256,9 @@
 	rpm-regulator-ldoa17 {
 		status = "okay";
 		pm8937_l17: regulator-l17 {
-			regulator-min-microvolt = <2800000>;
-			regulator-max-microvolt = <2900000>;
-			qcom,init-voltage = <2800000>;
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			qcom,init-voltage = <1800000>;
 			status = "okay";
 		};
 	};
@@ -429,6 +434,7 @@
 		qcom,cpr-enable;
 	};
 
+/*
 	eldo2_pm8937: eldo2 {
 		compatible = "regulator-fixed";
 		regulator-name = "eldo2_pm8937";
@@ -437,6 +443,7 @@
 		gpio = <&pm8937_gpios 7 0>;
 		regulator-always-on;
 	};
+*/
 
 	adv_vreg: adv_vreg {
 		compatible = "regulator-fixed";

@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ */
 /* Copyright (c) 2015-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -306,8 +310,8 @@
 			      "dsi_phy_regulator", "mmss_misc_phys";
 
 			qcom,timing-db-mode;
+			qcom,regulator-ldo-mode;
 			qcom,mdss-mdp = <&mdss_mdp>;
-			vdd-supply = <&pm8937_l17>;
 			vddio-supply = <&pm8937_l6>;
 
 			clocks = <&clock_gcc_mdss clk_gcc_mdss_byte0_clk>,

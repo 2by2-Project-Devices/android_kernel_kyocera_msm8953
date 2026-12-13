@@ -1,4 +1,9 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
+/*
  * Copyright (c) 2015-2016, 2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -35,10 +40,15 @@
 				"resin-bark", "kpdpwr-resin-bark";
 			qcom,pon-dbc-delay = <15625>;
 			qcom,system-reset;
-			qcom,store-hard-reset-reason;
+			qcom,s3-debounce = <32>;
+			qcom,s3-src = "kpdpwr-and-resin";
 
 			qcom,pon_1 {
 				qcom,pon-type = <0>;
+				qcom,support-reset = <0>;
+				qcom,s1-timer = <10256>;
+				qcom,s2-timer = <250>;
+				qcom,s2-type = <8>;
 				qcom,pull-up = <1>;
 				linux,code = <116>;
 			};
@@ -46,7 +56,16 @@
 			qcom,pon_2 {
 				qcom,pon-type = <1>;
 				qcom,pull-up = <1>;
-				linux,code = <114>;
+				linux,code = <115>;
+			};
+
+			qcom,pon_3 {
+				qcom,pon-type = <3>;
+				qcom,support-reset = <1>;
+				qcom,s1-timer = <10256>;
+				qcom,s2-timer = <250>;
+				qcom,s2-type = <8>;
+				qcom,pull-up = <1>;
 			};
 		};
 
@@ -99,14 +118,9 @@
 			};
 
 			mpp@a100 {
-				/* MPP2 - PA_THERM config */
 				reg = <0xa100 0x100>;
 				qcom,pin-num = <2>;
-				qcom,mode = <4>; /* AIN input */
-				qcom,invert = <1>; /* Enable MPP */
-				qcom,ain-route = <1>; /* AMUX 6 */
-				qcom,master-en = <1>;
-				qcom,src-sel = <0>; /* Function constant */
+				status = "disabled";
 			};
 
 			mpp@a200 {
@@ -116,14 +130,13 @@
 			};
 
 			mpp@a300 {
-				/* MPP4 - CASE_THERM config */
+				/* MPP4 - USB_THERM_PN_N config */
 				reg = <0xa300 0x100>;
 				qcom,pin-num = <4>;
-				qcom,mode = <4>; /* AIN input */
-				qcom,invert = <1>; /* Enable MPP */
-				qcom,ain-route = <3>; /* AMUX 8 */
-				qcom,master-en = <1>;
-				qcom,src-sel = <0>; /* Function constant */
+				qcom,mode = <4>;      /* QPNP_PIN_MODE_AIN */
+				qcom,invert = <1>;    /* QPNP_PIN_INVERT_ENABLE */
+				qcom,ain-route = <3>; /* QPNP_PIN_AIN_AMUX_CH8 */
+				qcom,master-en = <1>; /* Enable */
 			};
 		};
 
@@ -273,18 +286,6 @@
 				qcom,fast-avg-setup = <0>;
 			};
 
-			chan@11 {
-				label = "pa_therm1";
-				reg = <0x11>;
-				qcom,decimation = <0>;
-				qcom,pre-div-channel-scaling = <0>;
-				qcom,calibration-type = "ratiometric";
-				qcom,scale-function = <2>;
-				qcom,hw-settle-time = <2>;
-				qcom,fast-avg-setup = <0>;
-				qcom,vadc-thermal-node;
-			};
-
 			chan@32 {
 				label = "xo_therm";
 				reg = <0x32>;
@@ -310,12 +311,12 @@
 			};
 
 			chan@13 {
-				label = "case_therm";
+				label = "usb_therm";
 				reg = <0x13>;
 				qcom,decimation = <0>;
 				qcom,pre-div-channel-scaling = <0>;
 				qcom,calibration-type = "ratiometric";
-				qcom,scale-function = <2>;
+				qcom,scale-function = <17>;
 				qcom,hw-settle-time = <2>;
 				qcom,fast-avg-setup = <0>;
 				qcom,vadc-thermal-node;

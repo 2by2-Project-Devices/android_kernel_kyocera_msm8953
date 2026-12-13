@@ -1,0 +1,77 @@
+/* Copyright (c) 2017, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
+
+&soc {
+	sensor_power {
+		compatible = "kc,sensor-power-driver";
+		vsensor_io-supply = <&pm8937_l5>;
+		sens_sleep_clk-gpio = <&pm8937_gpios 2 0>;
+		vsensor-gpio-ctrl;
+//		vsensor_18-supply = <&pm**>;
+		vsensor_18-gpio = <&tlmm 35 0>;
+		vsensor_18-power-wait-ms = <50>;
+	};
+};
+
+&spi_8 {
+	sensor_micon {
+		compatible = "sensor_micon";
+		reg = <0>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <38 0>;
+		spi-max-frequency = <3840000>;
+		pinctrl-names = "sensor_micon_default", "sensor_micon_active", "sensor_micon_sleep";
+		pinctrl-0 = <&micon_int_n_default &micon_brmp_default &micon_rst_n_default>;
+		pinctrl-1 = <&micon_int_n_active &micon_brmp_active &micon_rst_n_active>;
+		pinctrl-2 = <&micon_int_n_suspend &micon_brmp_suspend &micon_rst_n_suspend>;
+		LAPIS,rst-gpio = <&tlmm 90 0>;
+		LAPIS,brmp-gpio = <&tlmm 125 0>;
+		LAPIS,int-gpio = <&tlmm 127 0>;
+		//spi-cpol = <0>; /* SPI Mode 0 */
+		//spi-cpha = <0>; /* SPI Mode 0 */
+		spi-cs-high; /* CS Active Level High */
+		micon-acc-conv_axis = /bits/ 8 <0>;
+		micon-gyro-conv_axis = /bits/ 8 <0>;
+		micon-mag-conv_axis = /bits/ 8 <0>;
+		micon-timestamp-adjust-sensor = <1861716963>;
+		micon-timestamp-adjust-app = <3000111105>;
+		micon-timestamp-adjust-dailys = <3000111105>;
+		micon-mag-static_matrix = <0x2648 0xFFC4 0x006E 0xFF9C 0x27D8 0x0032 0x00D2 0x0028 0x2896>; /* 9800 -60 110 -100 10200 50 210 40 10390 */
+		micon-fw-version = <0x0E02000A>;
+	};
+};
+&i2c_2 {
+	rpr0521 { /* Ambient light and proximity sensor */
+		compatible = "rpr0521_i2c";
+		reg = <0x38>;
+		pinctrl-names = "default","active","suspend";
+		pinctrl-0 = <&proximity_int_n_default>;
+		pinctrl-1 = <&proximity_int_n_active>;
+		pinctrl-2 = <&proximity_int_n_suspend>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <43 0x2002>;
+		rpr0521,psals-power-offon-interval-ms = <10>;
+		rpr0521,psals-power-on-wait-ms = <5>;
+		rpr0521,psals-power-normal-wait-ms = <1>;
+		//rpr0521,psals-PMIC-supply-ctrl;
+		psals-vcc-supply = <&pm8937_l10>;
+		psals-vcc-min-voltage = <3000000>;
+		psals-vcc-max-voltage = <3000000>;
+		psals-vcc-on-load-current = <5000>;
+		psals-vcc-off-load-current = <300>;
+	};
+};
+

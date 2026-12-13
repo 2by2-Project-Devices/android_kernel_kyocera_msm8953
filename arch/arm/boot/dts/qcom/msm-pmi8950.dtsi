@@ -1,3 +1,9 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2015-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -138,6 +144,18 @@
 				qcom,hw-settle-time = <0>;
 				qcom,fast-avg-setup = <0>;
 			};
+
+			chan@10 {
+				label = "camera_therm";
+				reg = <0x10>;
+				qcom,decimation = <0>;
+				qcom,pre-div-channel-scaling = <0>;
+				qcom,calibration-type = "ratiometric";
+				qcom,scale-function = <17>;
+				qcom,hw-settle-time = <2>;
+				qcom,fast-avg-setup = <0>;
+				qcom,vadc-thermal-node;
+			};
 		};
 
 		pmi8950_gpios: gpios {
@@ -152,13 +170,21 @@
 			gpio@c000 {
 				reg = <0xc000 0x100>;
 				qcom,pin-num = <1>;
-				status = "disabled";
+				/* N/C */
+				qcom,mode = <0>;         /* QPNP_PIN_MODE_DIG_IN */
+				qcom,pull = <4>;         /* QPNP_PIN_PULL_DN */
+				qcom,master-en = <1>;    /* Enable */
+				status = "okay";
 			};
 
 			gpio@c100 {
 				reg = <0xc100 0x100>;
 				qcom,pin-num = <2>;
-				status = "disabled";
+				/* N/C */
+				qcom,mode = <0>;         /* QPNP_PIN_MODE_DIG_IN */
+				qcom,pull = <4>;         /* QPNP_PIN_PULL_DN */
+				qcom,master-en = <1>;    /* Enable */
+				status = "okay";
 			};
 		};
 
@@ -174,7 +200,11 @@
 			mpp@a000 {
 				reg = <0xa000 0x100>;
 				qcom,pin-num = <1>;
-				status = "disabled";
+				qcom,mode = <4>;      /* QPNP_PIN_MODE_AIN */
+				qcom,invert = <1>;    /* QPNP_PIN_INVERT_ENABLE */
+				qcom,ain-route = <0>; /* QPNP_PIN_AIN_AMUX_CH5 */
+				qcom,master-en = <1>; /* Enable */
+				qcom,src-sel = <0>;   /* QPNP_PIN_SEL_FUNC_CONSTANT */
 			};
 
 			mpp@a100 {
@@ -203,12 +233,12 @@
 			#size-cells = <1>;
 
 			qcom,iterm-ma = <100>;
-			qcom,float-voltage-mv = <4200>;
+			qcom,float-voltage-mv = <4300>;
 			qcom,resume-delta-mv = <200>;
 			qcom,chg-inhibit-fg;
 			qcom,rparasitic-uohm = <100000>;
 			qcom,bms-psy-name = "bms";
-			qcom,thermal-mitigation = <1500 700 600 0>;
+			qcom,thermal-mitigation = <1950 1800 1600 1400 1200 1000 700 550 400 300 0>;
 			qcom,parallel-usb-min-current-ma = <1400>;
 			qcom,parallel-usb-9v-min-current-ma = <900>;
 			qcom,parallel-allowed-lowering-ma = <500>;
@@ -216,6 +246,14 @@
 			qcom,force-aicl-rerun;
 			qcom,aicl-rerun-period-s = <180>;
 			qcom,autoadjust-vfloat;
+			qcom,fastchg-current-ma = <1950>;
+			qcom,float-voltage-comp = <0x08>;
+			qcom,bmd-pin-src = "bpd_none";
+			qcom,bmd-algo-disabled;
+			qcom,dc-psy-type = "Mains";
+			qcom,dc-psy-ma = <1500>;
+			oem,batt-care-mv = <4160>;
+			oem,batt-care-comp = <0x01>;
 
 			qcom,chgr@1000 {
 				reg = <0x1000 0x100>;
@@ -317,16 +355,41 @@
 			compatible = "qcom,qpnp-fg";
 			#address-cells = <1>;
 			#size-cells = <1>;
-			qcom,resume-soc = <95>;
+			qcom,resume-soc = <80>;
 			status = "okay";
 			qcom,bcl-lm-threshold-ma = <127>;
 			qcom,bcl-mh-threshold-ma = <405>;
-			qcom,fg-iterm-ma = <150>;
-			qcom,fg-chg-iterm-ma = <100>;
+			qcom,fg-iterm-ma = <300>;
+			qcom,fg-chg-iterm-ma = <300>;
 			qcom,pmic-revid = <&pmi8950_revid>;
-			qcom,fg-cutoff-voltage-mv = <3500>;
+			qcom,fg-cutoff-voltage-mv = <3400>;
 			qcom,cycle-counter-en;
 			qcom,capacity-learning-on;
+			qcom,warm-bat-decidegc = <450>;
+			qcom,cool-bat-decidegc = <100>;
+			qcom,hot-bat-decidegc = <530>;
+			qcom,cold-bat-decidegc = <0>;
+			qcom,thermal-coefficients = [b7 85 b2 49 71 35];
+			qcom,cold-hot-jeita-hysteresis = <30 20>;
+			oem,cool-warm-jeita-hysteresis = <30 20>;
+			qcom,hold-soc-while-full;
+			qcom,fg-cc-cv-threshold-mv = <4290>;
+			qcom,capacity-learning-feedback;
+			qcom,cl-max-increment-deciperc = <5>;
+			qcom,cl-max-decrement-deciperc = <5>;
+			qcom,cl-max-temp-decidegc = <450>;
+			qcom,cl-min-temp-decidegc = <100>;
+			qcom,cl-max-start-capacity = <40>;
+			qcom,vbat-estimate-diff-mv = <150>;
+			qcom,fg-control-slope-limiter;
+			qcom,fg-slope-limit-temp-threshold = <5>;
+			qcom,fg-slope-limit-low-temp-chg = <45>;
+			qcom,fg-slope-limit-high-temp-chg = <3>;
+			qcom,fg-slope-limit-low-temp-dischg = <45>;
+			qcom,fg-slope-limit-high-temp-dischg = <3>;
+			qcom,fg-delta-soc = <1>;
+			oem,cutoff-change-temp = <0>;
+			oem,lowtemp-flag-return-time = <125000>;
 
 			qcom,fg-soc@4000 {
 			status = "okay";
@@ -514,7 +577,7 @@
 			interrupts = <0x3 0xd8 0x2>;
 			interrupt-names = "sc-irq";
 			status = "okay";
-			linux,name = "wled";
+			linux,name = "backlightinfo";
 			linux,default-trigger = "bkl-trigger";
 			qcom,fdbk-output = "auto";
 			qcom,vref-mv = <350>;
@@ -527,8 +590,9 @@
 			qcom,dim-method = "linear";
 			qcom,hyb-thres = <625>;
 			qcom,sync-dly-us = <800>;
-			qcom,fs-curr-ua = <20000>;
-			qcom,led-strings-list = [00 01];
+			qcom,en-cabc;
+			qcom,fs-curr-ua = <25000>;
+			qcom,led-strings-list = [00 01 02];
 			qcom,en-ext-pfet-sc-pro;
 			qcom,cons-sync-write-delay-us = <1000>;
 		};
@@ -555,6 +619,7 @@
 			qcom,headroom-sense-ch0-enabled;
 			qcom,headroom-sense-ch1-enabled;
 			qcom,pmic-revid = <&pmi8950_revid>;
+			kc,mobilelight-name = "mobilelightinfo";
 
 			pmi8950_flash0: qcom,flash_0 {
 				label = "flash";
@@ -564,7 +629,7 @@
 				qcom,max-current = <1000>;
 				qcom,duration = <1280>;
 				qcom,id = <0>;
-				qcom,current = <625>;
+				qcom,current = <400>;
 			};
 
 			pmi8950_flash1: qcom,flash_1 {
@@ -575,7 +640,7 @@
 				qcom,max-current = <1000>;
 				qcom,duration = <1280>;
 				qcom,id = <1>;
-				qcom,current = <625>;
+				qcom,current = <400>;
 			};
 
 			pmi8950_torch0: qcom,torch_0 {
@@ -583,9 +648,9 @@
 				qcom,led-name = "led:torch_0";
 				qcom,default-led-trigger =
 						"torch0_trigger";
-				qcom,max-current = <200>;
+				qcom,max-current = <1000>;
 				qcom,id = <0>;
-				qcom,current = <120>;
+				qcom,current = <60>;
 			};
 
 			pmi8950_torch1: qcom,torch_1 {
@@ -593,9 +658,9 @@
 				qcom,led-name = "led:torch_1";
 				qcom,default-led-trigger =
 						"torch1_trigger";
-				qcom,max-current = <200>;
+				qcom,max-current = <1000>;
 				qcom,id = <1>;
-				qcom,current = <120>;
+				qcom,current = <60>;
 			};
 
 			pmi8950_switch: qcom,switch {

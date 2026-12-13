@@ -1,4 +1,8 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+*/
+/*
  * Copyright (c) 2015-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -74,6 +78,10 @@
 
 	afe: qcom,msm-pcm-afe {
 		compatible = "qcom,msm-pcm-afe";
+	};
+
+	kc,kaudio {
+		compatible = "kc,kaudio";
 	};
 
 	loopback: qcom,msm-pcm-loopback {
@@ -328,16 +336,20 @@
 			"RX_BIAS", "MCLK",
 			"SPK_RX_BIAS", "MCLK",
 			"INT_LDO_H", "MCLK",
+			"Rcv amp", "EAR",
 			"MIC BIAS External", "Handset Mic",
-			"MIC BIAS External2", "Headset Mic",
+//			"MIC BIAS External2", "Headset Mic",
+			"MIC BIAS Internal2", "Headset Mic",
 			"MIC BIAS External", "Secondary Mic",
 			"AMIC1", "MIC BIAS External",
-			"AMIC2", "MIC BIAS External2",
+//			"AMIC2", "MIC BIAS External2",
+			"AMIC2", "MIC BIAS Internal2",
 			"AMIC3", "MIC BIAS External",
 			"WSA_SPK OUT", "VDD_WSA_SWITCH",
 			"SpkrMono WSA_IN", "WSA_SPK OUT";
 
 		qcom,hdmi-dba-codec-rx;
+		kc,rcv-amp-gpio-ctrl = <&tlmm 8 0>;
 
 		qcom,msm-gpios =
 			"pri_i2s",
@@ -487,6 +499,7 @@
 			"quin_act",
 			"us_eu_gpio_act",
 			"quin_us_eu_gpio_act";
+/*
 		pinctrl-0 = <&pri_tlmm_lines_sus &pri_tlmm_ws_sus
 						&cross_conn_det_sus>;
 		pinctrl-1 = <&pri_tlmm_lines_act &pri_tlmm_ws_act
@@ -495,6 +508,7 @@
 						&cross_conn_det_act>;
 		pinctrl-3 = <&pri_tlmm_lines_act &pri_tlmm_ws_act
 						&cross_conn_det_act>;
+*/
 
 		qcom,msm-mbhc-hphl-swh = <0>;
 		qcom,msm-mbhc-gnd-swh = <0>;
@@ -565,6 +579,7 @@
 					"wsa_clk_vi",
 					"wsa_active_vi",
 					"wsa_all";
+/*
 			pinctrl-0 = <&wsa_clk_off &wsa_reset_off &wsa_vi_off>;
 			pinctrl-1 = <&wsa_clk_on &wsa_reset_off &wsa_vi_off>;
 			pinctrl-2 = <&wsa_clk_off &wsa_reset_on &wsa_vi_off>;
@@ -573,6 +588,7 @@
 			pinctrl-5 = <&wsa_clk_on &wsa_reset_off &wsa_vi_on>;
 			pinctrl-6 = <&wsa_clk_off &wsa_reset_on &wsa_vi_on>;
 			pinctrl-7 = <&wsa_clk_on &wsa_reset_on &wsa_vi_on>;
+*/
 		};
 		wsa881x_i2c_44: wsa881x-i2c-codec@44 {
 			status = "disabled";
@@ -604,6 +620,7 @@
 					"wsa_clk_vi",
 					"wsa_active_vi",
 					"wsa_all";
+/*
 			pinctrl-0 = <&wsa_clk_off &wsa_reset_off &wsa_vi_off>;
 			pinctrl-1 = <&wsa_clk_on &wsa_reset_off &wsa_vi_off>;
 			pinctrl-2 = <&wsa_clk_off &wsa_reset_on &wsa_vi_off>;
@@ -612,6 +629,7 @@
 			pinctrl-5 = <&wsa_clk_on &wsa_reset_off &wsa_vi_on>;
 			pinctrl-6 = <&wsa_clk_off &wsa_reset_on &wsa_vi_on>;
 			pinctrl-7 = <&wsa_clk_on &wsa_reset_on &wsa_vi_on>;
+*/
 		};
 		wsa881x_i2c_45: wsa881x-i2c-codec@45 {
 			status = "disabled";

@@ -1,4 +1,10 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
+/*
  * Copyright (c) 2015-2016, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -13,13 +19,15 @@
 
 #include "msm8937-pinctrl.dtsi"
 #include "msm8937-camera-sensor-mtp.dtsi"
+#include "dsi-panel-kc-boe-wuxga-video.dtsi"
+#include "kyocera/module/sensors/msm8937-common-sensors.dtsi"
 
 &flash_led {
 	compatible = "qcom,qpnp-flash-led";
 	reg = <0xd300 0x100>;
 	pinctrl-names = "flash_led_enable","flash_led_disable";
-	pinctrl-0 = <&rear_flash_led_enable>;
-	pinctrl-1 = <&rear_flash_led_disable>;
+	pinctrl-0 = <&main_flash_default>;
+	pinctrl-1 = <&main_flash_suspend>;
 	qcom,follow-otst2-rb-disabled;
 };
 
@@ -28,6 +36,52 @@
 };
 
 &soc {
+	i2c@78b7000 {
+		clock-frequency = <400000>;
+
+		tsc@24 {
+			compatible = "cy,cyttsp5_i2c_adapter";
+			reg = <0x24>;
+			interrupt-parent = <&tlmm>;
+			interrupts = <65 0x2008>;
+			cy,adapter_id = "cyttsp5_i2c_adapter";
+
+			vdd-supply = <&pm8937_l22>;
+			pinctrl-names = "pmx_ts_active","pmx_ts_suspend";
+			pinctrl-0 = <&tp_int_n_active>;
+			pinctrl-1 = <&tp_int_n_default>;
+
+			cy,core {
+				cy,name = "cyttsp5_core";
+
+				cy,irq_gpio = <&tlmm 65 0x2008>;
+				cy,rst_gpio = <&tlmm 64 0x0>;
+				cy,ldo_gpio = <&tlmm 40 0x0>;
+
+				cy,hid_desc_register = <1>;
+				cy,flags = <5>;
+				cy,easy_wakeup_gesture = <0>;
+				cy,glove_valid = <0>;
+
+				cy,mt {
+					cy,name = "cyttsp5_mt";
+					cy,inp_dev_name = "cyttsp5_mt";
+					cy,flags = <0x80>;
+					cy,abs =
+						<0x35 0 960 0 0
+						0x36 0 540 0 0
+						0x3a 0 250 0 0
+						0xffff 0 255 0 0
+						0x39 0 15 0 0
+						0x30 0 20 0 0
+						0x31 0 20 0 0
+						0x34 0xffffff81 127 0 0
+						0x19 0 255 0 0>;
+				};
+			};
+		};
+	};
+
 	gpio_keys {
 		compatible = "gpio-keys";
 		input-name = "gpio-keys";
@@ -35,28 +89,37 @@
 		pinctrl-0 = <&gpio_key_active>;
 		pinctrl-1 = <&gpio_key_suspend>;
 
-		camera_focus {
-			label = "camera_focus";
-			gpios = <&tlmm 128 0x1>;
+		vol_down {
+			label = "volume_down";
+			gpios = <&tlmm 86 0x1>;
 			linux,input-type = <1>;
-			linux,code = <0x210>;
-			debounce-interval = <15>;
+			linux,code = <114>;
+			gpio-key,wakeup;
+			debounce-interval = <20>;
+			on_chattering_num  = <1>;
+			off_chattering_num = <0>;
 		};
 
-		camera_snapshot {
-			label = "camera_snapshot";
-			gpios = <&tlmm 127 0x1>;
+		custom_key {
+			label = "custom_key";
+			gpios = <&tlmm 93 0x1>;
 			linux,input-type = <1>;
-			linux,code = <0x2fe>;
-			debounce-interval = <15>;
+			linux,code = <199>;
+			gpio-key,wakeup;
+			debounce-interval = <20>;
+			on_chattering_num  = <1>;
+			off_chattering_num = <0>;
 		};
 
-		vol_up {
-			label = "volume_up";
-			gpios = <&tlmm 91 0x1>;
-			linux,input-type = <1>;
-			linux,code = <115>;
-			debounce-interval = <15>;
+		folder {
+			label = "folder";
+			gpios = <&tlmm 126 0x1>;
+			linux,input-type = <5>;
+			linux,code = <0x00>;
+			gpio-key,wakeup;
+			debounce-interval = <10>;
+			on_chattering_num  = <11>;
+			off_chattering_num = <11>;
 		};
 	};
 
@@ -67,6 +130,20 @@
 		qcom,dig-vtg-min = <1800000>;
 		qcom,dig-vtg-max = <1800000>;
 	};
+	tricolor-leds {
+		compatible = "tricolor-leds";
+		tricolor {
+			status = "okay";
+			label = "tricolor";
+			linux,name = "ledinfo";
+			device-name = "leds-ledlight";
+			kc,rled-gpio = <&tlmm 92 0x00>;
+			kc,gled-gpio = <&tlmm 94 0x00>;
+			kc,bled-gpio = <&tlmm 95 0x00>;
+			use-mdm-led;
+		};
+	};
+
 };
 
 &blsp1_uart2 {
@@ -76,13 +153,14 @@
 };
 
 &pmi_haptic{
-	qcom,wave-play-rate-us = <4165>;
+	qcom,wave-play-rate-us = <4875>;
 	qcom,actuator-type = "lra";
-	qcom,lra-auto-res-mode="qwd";
-	qcom,lra-high-z="opt1";
-	qcom,lra-res-cal-period = <4>;
-	qcom,correct-lra-drive-freq;
-	qcom,misc-trim-error-rc19p2-clk-reg-present;
+	qcom,wave-shape = "sine";
+	qcom,vmax-mv = <2436>;
+	qcom,brake-pattern = [03 02 01 00];
+	qcom,lra-auto-res-mode = "qwd";
+	qcom,lra-high-z = "opt1";
+	qcom,lra-res-cal-period = <0>;
 };
 
 &spi_3 { /* BLSP1 QUP3 */
@@ -179,7 +257,7 @@
 	interrupt-names = "hc_irq", "pwr_irq", "status_irq";
 	cd-gpios = <&tlmm 67 0x1>;
 
-	qcom,clk-rates = <400000 20000000 25000000 50000000 100000000
+	qcom,clk-rates = <384000 20000000 24000000 48000000 96000000
 								200000000>;
 	qcom,bus-speed-mode = "SDR12", "SDR25", "SDR50", "DDR50", "SDR104";
 
@@ -210,15 +288,9 @@
 };
 
 &mdss_dsi0 {
-	qcom,dsi-pref-prim-pan = <&dsi_truly_1080_vid>;
-	pinctrl-names = "mdss_default", "mdss_sleep";
-	pinctrl-0 = <&mdss_dsi_active &mdss_te_active>;
-	pinctrl-1 = <&mdss_dsi_suspend &mdss_te_suspend>;
+	qcom,dsi-pref-prim-pan = <&dsi_kc_boe_wuxga_video>;
 
-	qcom,platform-te-gpio = <&tlmm 24 0>;
-	qcom,platform-enable-gpio = <&tlmm 99 0>;
-	qcom,platform-reset-gpio = <&tlmm 60 0>;
-	qcom,platform-bklight-en-gpio = <&tlmm 98 0>;
+	kc,vmipi18-en-gpio = <&tlmm 89 0>;
 };
 
 &mdss_dsi1 {
@@ -232,6 +304,12 @@
 	qcom,platform-enable-gpio = <&tlmm 99 0>;
 	qcom,platform-reset-gpio = <&tlmm 60 0>;
 	qcom,platform-bklight-en-gpio = <&tlmm 98 0>;
+};
+
+&dsi_kc_boe_wuxga_video {
+//	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+//	qcom,mdss-dsi-pan-enable-dynamic-fps;
+//	qcom,mdss-dsi-pan-fps-update = "dfps_immediate_porch_mode_vfp";
 };
 
 &dsi_truly_1080_vid {
@@ -255,9 +333,74 @@
 
 /* PM8937 GPIO configuration */
 &pm8937_gpios {
-	gpio@c100 {
-		qcom,mode = <0>;
-		qcom,vin-sel = <3>;
+	gpio@c000 { /* GPIO 1 */
+		/* USB_THERM_WAKE */
+		qcom,mode = <1>;         /* QPNP_PIN_MODE_DIG_OUT */
+		qcom,output-type = <0>;  /* QPNP_PIN_OUT_BUF_CMOS */
+		qcom,invert = <0>;       /* Output low initially */
+		qcom,pull = <5>;         /* QPNP_PIN_PULL_NO */
+		qcom,vin-sel = <3>;      /* QPNP_PIN_VIN3 */
+		qcom,out-strength = <1>; /* QPNP_PIN_OUT_STRENGTH_LOW */
+		qcom,src-sel = <0>;      /* QPNP_PIN_SEL_FUNC_CONSTANT */
+		qcom,master-en = <1>;    /* Enable */
+		status = "okay";
+	};
+
+	gpio@c100 { /* GPIO 2 */
+		/* SENS_SLEEP_CLK2 */
+		qcom,mode = <1>;         /* QPNP_PIN_MODE_DIG_OUT */
+		qcom,output-type = <0>;  /* QPNP_PIN_OUT_BUF_CMOS */
+		qcom,invert = <0>;       /* Output low initially */
+		qcom,pull = <5>;         /* QPNP_PIN_PULL_NO */
+		qcom,vin-sel = <3>;      /* QPNP_PIN_VIN3 */
+		qcom,out-strength = <1>; /* QPNP_PIN_OUT_STRENGTH_LOW */
+		qcom,src-sel = <2>;      /* QPNP_PIN_SEL_FUNC_1 */
+		qcom,master-en = <1>;    /* Enable */
+		status = "okay";
+	};
+
+	gpio@c300 { /* GPIO 4 */
+		/* N/C */
+		qcom,mode = <0>;         /* QPNP_PIN_MODE_DIG_IN */
+		qcom,pull = <4>;         /* QPNP_PIN_PULL_DN */
+		qcom,vin-sel = <3>;      /* QPNP_PIN_VIN3 */
+		qcom,master-en = <1>;    /* Enable */
+		status = "okay";
+	};
+
+	gpio@c400 { /* GPIO 5 */
+		/* N/C */
+		qcom,mode = <0>;         /* QPNP_PIN_MODE_DIG_IN */
+		qcom,pull = <4>;         /* QPNP_PIN_PULL_DN */
+		qcom,vin-sel = <3>;      /* QPNP_PIN_VIN3 */
+		qcom,master-en = <1>;    /* Enable */
+		status = "okay";
+	};
+
+	gpio@c500 { /* GPIO 6 */
+		/* N/C */
+		qcom,mode = <0>;         /* QPNP_PIN_MODE_DIG_IN */
+		qcom,pull = <4>;         /* QPNP_PIN_PULL_DN */
+		qcom,vin-sel = <3>;      /* QPNP_PIN_VIN3 */
+		qcom,master-en = <1>;    /* Enable */
+		status = "okay";
+	};
+
+	gpio@c600 { /* GPIO 7 */
+		/* N/C */
+		qcom,mode = <0>;         /* QPNP_PIN_MODE_DIG_IN */
+		qcom,pull = <4>;         /* QPNP_PIN_PULL_DN */
+		qcom,vin-sel = <3>;      /* QPNP_PIN_VIN3 */
+		qcom,master-en = <1>;    /* Enable */
+		status = "okay";
+	};
+
+	gpio@c700 { /* GPIO 8 */
+		/* N/C */
+		qcom,mode = <0>;         /* QPNP_PIN_MODE_DIG_IN */
+		qcom,pull = <4>;         /* QPNP_PIN_PULL_DN */
+		qcom,vin-sel = <3>;      /* QPNP_PIN_VIN3 */
+		qcom,master-en = <1>;    /* Enable */
 		status = "okay";
 	};
 };

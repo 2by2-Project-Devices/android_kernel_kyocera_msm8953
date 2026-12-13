@@ -1,4 +1,8 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ */
+/*
  * Copyright (c) 2015-2016, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -29,8 +33,7 @@
 /{
 	mtp_batterydata: qcom,battery-data {
 		qcom,batt-id-range-pct = <15>;
-		#include "batterydata-itech-3000mah.dtsi"
-		#include "batterydata-ascent-3450mAh.dtsi"
+		#include "batterydata-oem.dtsi"
 	};
 };
 
@@ -63,23 +66,27 @@
 	qcom,qpnp-ibb-discharge-resistor = <32>;
 };
 
-&dsi_panel_pwr_supply {
-	qcom,panel-supply-entry@2 {
-		reg = <2>;
-		qcom,supply-name = "lab";
-		qcom,supply-min-voltage = <4600000>;
-		qcom,supply-max-voltage = <6000000>;
-		qcom,supply-enable-load = <100000>;
-		qcom,supply-disable-load = <100>;
-	};
+&pm8937_vadc {
+	hkadc_ldo-supply = <&pm8937_l16>;
+};
 
-	qcom,panel-supply-entry@3 {
-		reg = <3>;
-		qcom,supply-name = "ibb";
-		qcom,supply-min-voltage = <4600000>;
-		qcom,supply-max-voltage = <6000000>;
-		qcom,supply-enable-load = <100000>;
-		qcom,supply-disable-load = <100>;
-		qcom,supply-post-on-sleep = <20>;
+&pmi8950_vadc {
+	hkadc_ldo-supply = <&pm8937_l16>;
+};
+
+&spmi_bus {
+	qcom,pm8937@0 {
+		oem_hkadc {
+			compatible = "oem_hkadc-driver";
+			qcom,oem-hkadc-vadc = <&pm8937_vadc>;
+			qcom,oem-pmi-hkadc-vadc = <&pmi8950_vadc>;
+			oem,monitor-time-ms = <5000>;
+			oem,resume-mon-time-ms = <1000>;
+		};
+
+		oem_usb_tm_interrupt_monitor {
+			compatible = "kc,oem_hkadc_usb_tm-driver";
+			oem_usb_tm_wake-gpio = <&tlmm 62 0x00>;
+		};
 	};
 };

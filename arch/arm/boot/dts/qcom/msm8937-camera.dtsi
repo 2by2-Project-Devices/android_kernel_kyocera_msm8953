@@ -10,6 +10,10 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 
 &soc {
 	qcom,msm-cam@1b00000 {
@@ -447,18 +451,14 @@
 		qcom,clock-rates = <61540000 19200000 0 0 0 0>,
 				<61540000 37500000 0 0 0 0>;
 		pinctrl-names = "cci_default", "cci_suspend";
-			pinctrl-0 = <&cci0_active &cci1_active>;
-			pinctrl-1 = <&cci0_suspend &cci1_suspend>;
+			pinctrl-0 = <&cci0_active>;
+			pinctrl-1 = <&cci0_suspend>;
 		gpios = <&tlmm 29 0>,
-			<&tlmm 30 0>,
-			<&tlmm 31 0>,
-			<&tlmm 32 0>;
-		qcom,gpio-tbl-num = <0 1 2 3>;
-		qcom,gpio-tbl-flags = <1 1 1 1>;
+			<&tlmm 30 0>;
+		qcom,gpio-tbl-num = <0 1>;
+		qcom,gpio-tbl-flags = <1 1>;
 		qcom,gpio-tbl-label = "CCI_I2C_DATA0",
-						"CCI_I2C_CLK0",
-						"CCI_I2C_DATA1",
-						"CCI_I2C_CLK1";
+						"CCI_I2C_CLK0";
 		i2c_freq_100Khz: qcom,i2c_standard_mode {
 			status = "disabled";
 		};
@@ -477,27 +477,28 @@
 };
 
 &i2c_freq_100Khz {
-	qcom,hw-thigh = <78>;
-	qcom,hw-tlow = <114>;
-	qcom,hw-tsu-sto = <28>;
-	qcom,hw-tsu-sta = <28>;
-	qcom,hw-thd-dat = <10>;
-	qcom,hw-thd-sta = <77>;
-	qcom,hw-tbuf = <118>;
-	qcom,hw-scl-stretch-en = <0>;
-	qcom,hw-trdhld = <6>;
-	qcom,hw-tsp = <1>;
-};
-
-&i2c_freq_400Khz {
-	qcom,hw-thigh = <20>;
+	qcom,hw-thigh = <15>;
 	qcom,hw-tlow = <28>;
 	qcom,hw-tsu-sto = <21>;
 	qcom,hw-tsu-sta = <21>;
 	qcom,hw-thd-dat = <13>;
 	qcom,hw-thd-sta = <18>;
-	qcom,hw-tbuf = <32>;
-	qcom,hw-scl-stretch-en = <0>;
+	qcom,hw-tbuf = <25>;
+	qcom,hw-scl-stretch-en = <1>;
+	qcom,hw-trdhld = <6>;
+	qcom,hw-tsp = <3>;
+	status = "ok";
+};
+
+&i2c_freq_400Khz {
+	qcom,hw-thigh = <15>;
+	qcom,hw-tlow = <28>;
+	qcom,hw-tsu-sto = <21>;
+	qcom,hw-tsu-sta = <21>;
+	qcom,hw-thd-dat = <13>;
+	qcom,hw-thd-sta = <18>;
+	qcom,hw-tbuf = <25>;
+	qcom,hw-scl-stretch-en = <1>;
 	qcom,hw-trdhld = <6>;
 	qcom,hw-tsp = <3>;
 	status = "ok";

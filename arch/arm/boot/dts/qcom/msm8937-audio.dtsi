@@ -1,4 +1,8 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+*/
+/*
  * Copyright (c) 2015-2016, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -16,11 +20,13 @@
 &int_codec {
 	qcom,model = "msm8952-snd-card-mtp";
 
-	qcom,cdc-us-euro-gpios = <&tlmm 63 0>;
-	qcom,msm-mbhc-hphl-swh = <0>;
+//	qcom,cdc-us-euro-gpios = <&tlmm 63 0>;
+//	qcom,msm-mbhc-hphl-swh = <0>;
+	qcom,msm-mbhc-hphl-swh = <1>;
 	qcom,msm-mbhc-gnd-swh = <0>;
 	qcom,msm-hs-micbias-type = "external";
 	qcom,msm-micbias1-ext-cap;
+	qcom,ptt-sw-gpios = <&tlmm 0 0>;
 
 	qcom,hdmi-dba-codec-rx;
 
@@ -46,6 +52,7 @@
 		"quin_pri_i2s_act",
 		"quin_us_eu_gpio_act",
 		"quin_us_eu_gpio_pri_i2s_act";
+/*
 	pinctrl-0 = <&cdc_pdm_lines_sus
 			&cdc_pdm_lines_2_sus &cross_conn_det_sus
 			&pri_tlmm_lines_sus &pri_tlmm_ws_sus>;
@@ -70,6 +77,23 @@
 	pinctrl-7 = <&cdc_pdm_lines_act
 			&cdc_pdm_lines_2_act &cross_conn_det_act
 			&pri_tlmm_lines_act &pri_tlmm_ws_act>;
+*/
+	pinctrl-0 = <&cdc_pdm_lines_sus
+			&cdc_pdm_lines_2_sus>;
+	pinctrl-1 = <&cdc_pdm_lines_act
+			&cdc_pdm_lines_2_act>;
+	pinctrl-2 = <&cdc_pdm_lines_sus
+			&cdc_pdm_lines_2_sus>;
+	pinctrl-3 = <&cdc_pdm_lines_act
+			&cdc_pdm_lines_2_act>;
+	pinctrl-4 = <&cdc_pdm_lines_sus
+			&cdc_pdm_lines_2_sus>;
+	pinctrl-5 = <&cdc_pdm_lines_act
+			&cdc_pdm_lines_2_act>;
+	pinctrl-6 = <&cdc_pdm_lines_sus
+			&cdc_pdm_lines_2_sus>;
+	pinctrl-7 = <&cdc_pdm_lines_act
+			&cdc_pdm_lines_2_act>;
 
 	asoc-codec = <&stub_codec>, <&pm8937_cajon_dig>, <&hdmi_dba>;
 	asoc-codec-names = "msm-stub-codec.1", "cajon_codec",
@@ -79,7 +103,7 @@
 &ext_codec {
 	qcom,model = "msm8952-tasha-snd-card";
 
-	qcom,cdc-us-euro-gpios = <&tlmm 63 0>;
+//	qcom,cdc-us-euro-gpios = <&tlmm 63 0>;
 	qcom,msm-mbhc-hphl-swh = <0>;
 	qcom,msm-mbhc-gnd-swh = <0>;
 
@@ -98,6 +122,7 @@
 		"quin_act",
 		"us_eu_gpio_act",
 		"quin_us_eu_gpio_act";
+/*
 	pinctrl-0 = <&pri_tlmm_lines_sus &pri_tlmm_ws_sus
 						&cross_conn_det_sus>;
 	pinctrl-1 = <&pri_tlmm_lines_act &pri_tlmm_ws_act
@@ -106,10 +131,10 @@
 						&cross_conn_det_act>;
 	pinctrl-3 = <&pri_tlmm_lines_act &pri_tlmm_ws_act
 						&cross_conn_det_act>;
-
+*/
 	qcom,wsa-max-devs = <2>;
-	qcom,wsa-devs = <&wsa881x_211>, <&wsa881x_212>,
-			<&wsa881x_213>, <&wsa881x_214>;
+//	qcom,wsa-devs = <&wsa881x_211>, <&wsa881x_212>,
+//			<&wsa881x_213>, <&wsa881x_214>;
 	qcom,wsa-aux-dev-prefix = "SpkrLeft", "SpkrRight",
 				"SpkrLeft", "SpkrRight";
 
@@ -197,10 +222,11 @@
 };
 
 &wcd_rst_gpio {
-	qcom,cdc-rst-n-gpio = <&tlmm 68 0>;
+//	qcom,cdc-rst-n-gpio = <&tlmm 68 0>;
 };
 
 &wcd9335 {
+/*
 	cdc-vdd-buck-supply = <&eldo2_pm8937>;
 	qcom,cdc-vdd-buck-voltage = <1800000 1800000>;
 	qcom,cdc-vdd-buck-current = <650000>;
@@ -224,4 +250,5 @@
 	cdc-vdd-mic-bias-supply = <&pm8937_l13>;
 	qcom,cdc-vdd-mic-bias-voltage = <3075000 3075000>;
 	qcom,cdc-vdd-mic-bias-current = <15000>;
+*/
 };
