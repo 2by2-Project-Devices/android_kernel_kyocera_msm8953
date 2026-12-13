@@ -560,6 +560,10 @@ config UID_SYS_STATS
 	  Per UID based cpu time statistics exported to /proc/uid_cputime
 	  Per UID based io statistics exported to /proc/uid_io
 
+config KC_PERICOM_I2C_LOG
+	bool "Log Pericom register reads at error level"
+	depends on MACH_KYOCERA_KYT32 && USB_EXT_TYPE_C_PERICOM
+
 config USB_EXT_TYPE_C_PERICOM
 	tristate "USB Type-C charger detection support using Pericom chip"
 	depends on I2C && POWER_SUPPLY

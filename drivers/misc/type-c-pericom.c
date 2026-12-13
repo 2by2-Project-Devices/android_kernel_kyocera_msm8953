@@ -9,6 +9,11 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/i2c.h>
 #include <linux/slab.h>
@@ -19,6 +24,7 @@
 #include <linux/power_supply.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/class-dual-role.h>
+#include <linux/switch.h>
 
 #define PERICOM_I2C_NAME	"usb-type-c-pericom"
 #define PERICOM_I2C_DELAY_MS	30
@@ -29,11 +35,17 @@
 
 #define MAX_CURRENT_BC1P2	500
 #define MAX_CURRENT_MEDIUM     1500
-#define MAX_CURRENT_HIGH       3000
+#ifdef CONFIG_KC_PERICOM_MAX_CURRENT_MA
+#define MAX_CURRENT_HIGH	CONFIG_KC_PERICOM_MAX_CURRENT_MA
+#else
+#define MAX_CURRENT_HIGH	3000
+#endif
 
 #define PIUSB_1P8_VOL_MAX	1800000 /* uV */
 
 #define DETACH_DEBOUNCE_MS	500
+
+#define KC_VENDOR_ONLINE_NAME   "usb_online_host"
 
 static bool disable_on_suspend;
 module_param(disable_on_suspend , bool, S_IRUGO | S_IWUSR);
@@ -44,6 +56,10 @@ static unsigned int detach_debounce_delay_ms = DETACH_DEBOUNCE_MS;
 module_param(detach_debounce_delay_ms , uint, S_IRUGO | S_IWUSR);
 MODULE_PARM_DESC(detach_debounce_delay_ms,
 	"Delay to use before updating mode during forced role-switch");
+
+static unsigned int usb_host_detect_count = 0;
+module_param(usb_host_detect_count, uint, S_IRUGO | S_IWUSR);
+MODULE_PARM_DESC(usb_host_detect_count, "usb host detect count");
 
 struct piusb_regs {
 	u8		dev_id;
@@ -95,6 +111,8 @@ static char *dual_mode_text[] = {
 	"ufp", "dfp", "none"
 };
 
+static struct switch_dev sdev;
+
 static int piusb_i2c_enable(struct pi_usb_type_c *pi, bool enable, u8 mode);
 
 static int piusb_read_regdata(struct i2c_client *i2c)
@@ -120,9 +138,32 @@ static int piusb_read_regdata(struct i2c_client *i2c)
 		return -ENXIO;
 	}
 
+#ifdef CONFIG_KC_PERICOM_I2C_LOG
+	dev_err(&i2c->dev, "i2c read from 0x%x-[%x %x %x %x]\n", saddr,
+		    pi_usb->reg_data.dev_id, pi_usb->reg_data.control,
+		    pi_usb->reg_data.intr_status, pi_usb->reg_data.port_status);
+#else
 	dev_dbg(&i2c->dev, "i2c read from 0x%x-[%x %x %x %x]\n", saddr,
 		    pi_usb->reg_data.dev_id, pi_usb->reg_data.control,
 		    pi_usb->reg_data.intr_status, pi_usb->reg_data.port_status);
+#endif /* CONFIG_KC_PERICOM_I2C_LOG */
+
+	/* port is connected to UFP */
+	if ((pi_usb->reg_data.port_status & STS_MODE_MASK) == STS_MODE_DFP) {
+		usb_host_detect_count++; // usb host detected
+		switch_set_state(&sdev, 0x02);
+		dev_dbg(&i2c->dev,"usb pericom:switch_set_state:0x02\n");
+	/* port is connected to DFP */
+	} else if ((pi_usb->reg_data.port_status & STS_MODE_MASK) == STS_MODE_UFP) {
+		switch_set_state(&sdev, 0x01);
+		dev_dbg(&i2c->dev,"usb pericom:switch_set_state:0x01\n");
+	/* port is not connected */
+	} else {
+		switch_set_state(&sdev, 0x00);
+		dev_dbg(&i2c->dev,"usb pericom:switch_set_state:0x00\n");
+	}
+
+	dev_err(&i2c->dev, "usb_host_detect_count = %d\n", usb_host_detect_count);
 
 	if (!pi_usb->reg_data.intr_status) {
 		dev_err(&i2c->dev, "intr_status is 0!, ignore interrupt\n");
@@ -204,11 +245,16 @@ static irqreturn_t piusb_irq(int irq, void *data)
 	mutex_unlock(&pi_usb->mutex);
 
 	/* On detach, go back to DRP if there is no immediate attach */
-	if (pi_usb->attach_state)
+	if (pi_usb->attach_state) {
 		cancel_delayed_work_sync(&pi_usb->handle_detach_work);
-	else if (pi_usb->current_mode != CTL_MODE_DRP)
+		detach_debounce_delay_ms = DETACH_DEBOUNCE_MS;
+	} else if (pi_usb->current_mode != CTL_MODE_DRP)
 		schedule_delayed_work(&pi_usb->handle_detach_work,
 				msecs_to_jiffies(detach_debounce_delay_ms));
+
+	if (pi_usb->dual_role)
+		dual_role_instance_changed(pi_usb->dual_role);
+
 out:
 	return IRQ_HANDLED;
 }
@@ -398,6 +444,7 @@ static int piusb_dr_set_property(struct dual_role_phy_instance *dual_role,
 			piusb_i2c_enable(pi_usb, true, CTL_MODE_UFP);
 		} else if (*val == DUAL_ROLE_PROP_MODE_DFP &&
 			  pi_usb->current_mode != CTL_MODE_DFP) {
+			detach_debounce_delay_ms = 1000;
 			piusb_i2c_enable(pi_usb, true, CTL_MODE_DFP);
 		} else {
 			dev_warn(&pi_usb->client->dev, "%s: unsupported mode %d\n",
@@ -446,6 +493,9 @@ static void piusb_handle_detach_work(struct work_struct *w)
 	/* On real detach (no soft-switch), move to DRP mode */
 	piusb_i2c_enable(pi_usb, true, CTL_MODE_DRP);
 	mutex_unlock(&pi_usb->mutex);
+
+	if (pi_usb->dual_role)
+		dual_role_instance_changed(pi_usb->dual_role);
 }
 
 static int piusb_probe(struct i2c_client *i2c, const struct i2c_device_id *id)
@@ -534,6 +584,9 @@ static int piusb_probe(struct i2c_client *i2c, const struct i2c_device_id *id)
 
 	INIT_DELAYED_WORK(&pi_usb->handle_detach_work,
 				  piusb_handle_detach_work);
+
+	sdev.name = KC_VENDOR_ONLINE_NAME;
+	ret = switch_dev_register(&sdev);
 
 	dev_dbg(&i2c->dev, "%s finished, addr:%d\n", __func__, i2c->addr);
 
