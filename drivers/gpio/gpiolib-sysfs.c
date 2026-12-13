@@ -1,3 +1,8 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ */
+
 #include <linux/idr.h>
 #include <linux/mutex.h>
 #include <linux/device.h>
@@ -6,6 +11,7 @@
 #include <linux/gpio/driver.h>
 #include <linux/interrupt.h>
 #include <linux/kdev_t.h>
+#include <linux/kc_board.h>
 
 #include "gpiolib.h"
 
@@ -488,9 +494,20 @@ done:
 	return status ? : len;
 }
 
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+static ssize_t hwid_show(struct class *class,
+			 struct class_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%d\n", OEM_get_board());
+}
+#endif
+
 static struct class_attribute gpio_class_attrs[] = {
 	__ATTR(export, 0200, NULL, export_store),
 	__ATTR(unexport, 0200, NULL, unexport_store),
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	__ATTR_RO(hwid),
+#endif
 	__ATTR_NULL,
 };
 
