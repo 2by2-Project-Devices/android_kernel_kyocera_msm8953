@@ -1,5 +1,7 @@
 #
 # Makefile for the kernel security code
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2014 KYOCERA Corporation
 #
 
 obj-$(CONFIG_KEYS)			+= keys/
@@ -30,3 +32,7 @@ obj-$(CONFIG_CGROUP_DEVICE)		+= device_cgroup.o
 # Object integrity file lists
 subdir-$(CONFIG_INTEGRITY)		+= integrity
 obj-$(CONFIG_INTEGRITY)			+= integrity/
+
+# Object misc file lists
+subdir-$(CONFIG_SECURITY_KCPDSM)	+= misc
+obj-$(CONFIG_SECURITY_KCPDSM)	+= misc/
