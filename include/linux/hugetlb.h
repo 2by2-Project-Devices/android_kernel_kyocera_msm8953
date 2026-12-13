@@ -1,3 +1,9 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
+
 #ifndef _LINUX_HUGETLB_H
 #define _LINUX_HUGETLB_H
 
@@ -69,6 +75,9 @@ void __unmap_hugepage_range(struct mmu_gather *tlb, struct vm_area_struct *vma,
 void hugetlb_report_meminfo(struct seq_file *);
 int hugetlb_report_node_meminfo(int, char *);
 void hugetlb_show_meminfo(void);
+#ifdef DEBUG_LOWMEMKILLER_MONITOR
+void hugetlb_show_meminfo_lmk_mon(void *logfunc);
+#endif /* DEBUG_LOWMEMKILLER_MONITOR */
 unsigned long hugetlb_total_pages(void);
 int hugetlb_fault(struct mm_struct *mm, struct vm_area_struct *vma,
 			unsigned long address, unsigned int flags);
@@ -133,6 +142,11 @@ static inline void hugetlb_report_meminfo(struct seq_file *m)
 static inline void hugetlb_show_meminfo(void)
 {
 }
+
+#ifdef DEBUG_LOWMEMKILLER_MONITOR
+static inline void hugetlb_show_meminfo_lmk_mon(void *logfunc)	{}
+#endif /* DEBUG_LOWMEMKILLER_MONITOR */
+
 #define follow_huge_pmd(mm, addr, pmd, flags)	NULL
 #define follow_huge_pud(mm, addr, pud, flags)	NULL
 #define prepare_hugepage_range(file, addr, len)	(-EINVAL)

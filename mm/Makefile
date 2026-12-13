@@ -1,6 +1,10 @@
 #
 # Makefile for the linux memory manager.
 #
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2017 KYOCERA Corporation
+#
 
 KASAN_SANITIZE_slab_common.o := n
 KASAN_SANITIZE_slub.o := n
@@ -83,3 +87,14 @@ obj-$(CONFIG_MEMORY_BALLOON) += balloon_compaction.o
 obj-$(CONFIG_PROCESS_RECLAIM)	+= process_reclaim.o
 obj-$(CONFIG_CMA_DEBUGFS) += cma_debug.o
 obj-$(CONFIG_HARDENED_USERCOPY) += usercopy.o
+
+ifeq ($(CONFIG_KC_DEBUGTOOL),y)
+  CFLAGS_page_alloc.o += -DDEBUG_LOWMEMKILLER_MONITOR
+  CFLAGS_oom_kill.o += -DDEBUG_LOWMEMKILLER_MONITOR
+  ifeq ($(CONFIG_HUGETLBFS), y)
+    CFLAGS_hugetlb.o += -DDEBUG_LOWMEMKILLER_MONITOR
+  endif
+  ifeq ($(CONFIG_SWAP), y)
+    CFLAGS_swap_state.o += -DDEBUG_LOWMEMKILLER_MONITOR
+  endif
+endif

@@ -1,6 +1,10 @@
 #
 # Makefile for some libs needed in the kernel.
 #
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2017 KYOCERA Corporation
+#
 
 ifdef CONFIG_FUNCTION_TRACER
 ORIG_CFLAGS := $(KBUILD_CFLAGS)
@@ -14,6 +18,10 @@ lib-y := ctype.o string.o vsprintf.o cmdline.o \
 	 proportions.o flex_proportions.o ratelimit.o show_mem.o \
 	 is_single_threaded.o plist.o decompress.o kobject_uevent.o \
 	 earlycpio.o
+
+ifeq ($(CONFIG_KC_DEBUGTOOL),y)
+CFLAGS_show_mem.o += -DDEBUG_LOWMEMKILLER_MONITOR
+endif
 
 obj-$(CONFIG_ARCH_HAS_DEBUG_STRICT_USER_COPY_CHECKS) += usercopy.o
 lib-$(CONFIG_MMU) += ioremap.o
