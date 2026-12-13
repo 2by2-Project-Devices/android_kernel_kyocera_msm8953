@@ -1,3 +1,8 @@
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2016 KYOCERA Corporation
+# (C) 2017 KYOCERA Corporation
+#
 obj-$(CONFIG_IRQCHIP)			+= irqchip.o
 
 obj-$(CONFIG_ARCH_BCM2835)		+= irq-bcm2835.o
@@ -43,3 +48,9 @@ obj-$(CONFIG_KEYSTONE_IRQ)		+= irq-keystone.o
 obj-$(CONFIG_MSM_IRQ)                   += irq-msm.o
 obj-$(CONFIG_MSM_SHOW_RESUME_IRQ)       += msm_show_resume_irq.o
 obj-$(CONFIG_ARCH_MEDIATEK)		+= irq-mtk-sysirq.o
+
+ifeq ($(CONFIG_KC_DEBUGTOOL),y)
+  ifeq ($(CONFIG_ARM_GIC), y)
+    CFLAGS_irq-gic.o += -DKC_BATTERY_LOG_ENABLED
+  endif
+endif

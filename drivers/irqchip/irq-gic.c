@@ -1,4 +1,9 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
+/*
  *  Copyright (C) 2002 ARM Limited, All Rights Reserved.
  *  Copyright (c) 2014, The Linux Foundation. All rights reserved.
  *
@@ -50,6 +55,8 @@
 
 #include "irq-gic-common.h"
 #include "irqchip.h"
+
+#include <linux/kcblog.h>
 
 union gic_base {
 	void __iomem *common_base;
@@ -291,6 +298,7 @@ static void gic_show_resume_irq(struct gic_chip_data *gic)
 		pr_warning("%s: %d triggered %s\n", __func__,
 					i + gic->irq_offset, name);
 		log_base_wakeup_reason(i + gic->irq_offset);
+		KCBLOG("resume_irq","%d",i + gic->irq_offset);
 	}
 }
 
