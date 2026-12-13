@@ -17,6 +17,10 @@
  *  along with this program; if not, write to the Free Software
  *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ */
 
 #define pr_fmt(fmt) "pstore: " fmt
 
@@ -84,7 +88,7 @@ void pstore_set_kmsg_bytes(int bytes)
 {
 	kmsg_bytes = bytes;
 }
-
+#ifdef CONFIG_USE_PSTOREDUMP
 /* Tag each group of saved records with a sequence number */
 static int	oopscount;
 
@@ -107,7 +111,7 @@ static const char *get_reason_str(enum kmsg_dump_reason reason)
 		return "Unknown";
 	}
 }
-
+#endif /* CONFIG_USE_PSTOREDUMP */
 bool pstore_cannot_block_path(enum kmsg_dump_reason reason)
 {
 	/*
@@ -129,6 +133,7 @@ bool pstore_cannot_block_path(enum kmsg_dump_reason reason)
 }
 EXPORT_SYMBOL_GPL(pstore_cannot_block_path);
 
+#ifdef CONFIG_USE_PSTOREDUMP
 /* Derived from logfs_compress() */
 static int pstore_compress(const void *in, void *out, size_t inlen,
 							size_t outlen)
@@ -163,6 +168,7 @@ static int pstore_compress(const void *in, void *out, size_t inlen,
 error:
 	return ret;
 }
+#endif /* CONFIG_USE_PSTOREDUMP */
 
 /* Derived from logfs_uncompress */
 static int pstore_decompress(void *in, void *out, size_t inlen, size_t outlen)
@@ -237,6 +243,7 @@ static void allocate_buf_for_compression(void)
 
 }
 
+#ifdef CONFIG_USE_PSTOREDUMP
 /*
  * Called when compression fails, since the printk buffer
  * would be fetched for compression calling it again when
@@ -262,12 +269,14 @@ static size_t copy_kmsg_to_buffer(int hsize, size_t len)
 
 	return total_len;
 }
+#endif /* CONFIG_USE_PSTOREDUMP */
 
 /*
  * callback from kmsg_dump. (s2,l2) has the most recently
  * written bytes, older bytes are in (s1,l1). Save as much
  * as we can from the end of the buffer.
  */
+#ifdef CONFIG_USE_PSTOREDUMP
 static void pstore_dump(struct kmsg_dumper *dumper,
 			enum kmsg_dump_reason reason)
 {
@@ -352,7 +361,7 @@ static void pstore_dump(struct kmsg_dumper *dumper,
 static struct kmsg_dumper pstore_dumper = {
 	.dump = pstore_dump,
 };
-
+#endif /* CONFIG_USE_PSTOREDUMP */
 #ifdef CONFIG_PSTORE_CONSOLE
 static void pstore_console_write(struct console *con, const char *s, unsigned c)
 {
@@ -478,7 +487,9 @@ int pstore_register(struct pstore_info *psi)
 	if (pstore_is_mounted())
 		pstore_get_records(0);
 
+#ifdef CONFIG_USE_PSTOREDUMP
 	kmsg_dump_register(&pstore_dumper);
+#endif /* CONFIG_USE_PSTOREDUMP */
 
 	if ((psi->flags & PSTORE_FLAGS_FRAGILE) == 0) {
 		pstore_register_console();

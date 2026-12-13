@@ -11,6 +11,10 @@
  * GNU General Public License for more details.
  *
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ */
 
 #define pr_fmt(fmt) "persistent_ram: " fmt
 
@@ -81,6 +85,8 @@ static void buffer_size_add_atomic(struct persistent_ram_zone *prz, size_t a)
 	} while (atomic_cmpxchg(&prz->buffer->size, old, new) != old);
 }
 
+#ifndef CONFIG_MSM_UNINIT_RAM
+
 /* increase and wrap the start pointer, returning the old value */
 static size_t buffer_start_add_locked(struct persistent_ram_zone *prz, size_t a)
 {
@@ -126,6 +132,7 @@ exit:
 	if (!(prz->flags & PRZ_FLAG_NO_LOCK))
 		raw_spin_unlock_irqrestore(&prz->buffer_lock, flags);
 }
+#endif /* CONFIG_MSM_UNINIT_RAM */
 
 static size_t (*buffer_start_add)(struct persistent_ram_zone *, size_t) = buffer_start_add_atomic;
 static void (*buffer_size_add)(struct persistent_ram_zone *, size_t) = buffer_size_add_atomic;
@@ -302,7 +309,7 @@ static void notrace persistent_ram_update(struct persistent_ram_zone *prz,
 	const void *s, unsigned int start, unsigned int count)
 {
 	struct persistent_ram_buffer *buffer = prz->buffer;
-	memcpy(buffer->data + start, s, count);
+	memcpy_toio(buffer->data + start, s, count);
 	persistent_ram_update_ecc(prz, start, count);
 }
 
@@ -335,8 +342,8 @@ void persistent_ram_save_old(struct persistent_ram_zone *prz)
 	}
 
 	prz->old_log_size = size;
-	memcpy(prz->old_log, &buffer->data[start], size - start);
-	memcpy(prz->old_log + size - start, &buffer->data[0], start);
+	memcpy_fromio(prz->old_log, &buffer->data[start], size - start);
+	memcpy_fromio(prz->old_log + size - start, &buffer->data[0], start);
 }
 
 int notrace persistent_ram_write(struct persistent_ram_zone *prz,
@@ -424,7 +431,7 @@ void persistent_ram_zap(struct persistent_ram_zone *prz)
 	atomic_set(&prz->buffer->size, 0);
 	persistent_ram_update_header_ecc(prz);
 }
-
+#ifndef CONFIG_MSM_UNINIT_RAM
 static void *persistent_ram_vmap(phys_addr_t start, size_t size,
 		unsigned int memtype)
 {
@@ -491,10 +498,11 @@ static void *persistent_ram_iomap(phys_addr_t start, size_t size,
 	 */
 	return va;
 }
-
+#endif /* CONFIG_MSM_UNINIT_RAM */
 static int persistent_ram_buffer_map(phys_addr_t start, phys_addr_t size,
 		struct persistent_ram_zone *prz, int memtype)
 {
+#ifndef CONFIG_MSM_UNINIT_RAM
 	prz->paddr = start;
 	prz->size = size;
 
@@ -511,6 +519,10 @@ static int persistent_ram_buffer_map(phys_addr_t start, phys_addr_t size,
 
 	prz->buffer = prz->vaddr;
 	prz->buffer_size = size - sizeof(struct persistent_ram_buffer);
+#else /* CONFIG_MSM_UNINIT_RAM */
+	prz->buffer = (struct persistent_ram_buffer *)start;
+	prz->buffer_size = size - sizeof(struct persistent_ram_buffer);
+#endif /* CONFIG_MSM_UNINIT_RAM */
 
 	return 0;
 }
@@ -555,6 +567,7 @@ void persistent_ram_free(struct persistent_ram_zone *prz)
 		return;
 
 	if (prz->vaddr) {
+#ifndef CONFIG_MSM_UNINIT_RAM
 		if (pfn_valid(prz->paddr >> PAGE_SHIFT)) {
 			/* We must vunmap() at page-granularity. */
 			vunmap(prz->vaddr - offset_in_page(prz->paddr));
@@ -562,6 +575,7 @@ void persistent_ram_free(struct persistent_ram_zone *prz)
 			iounmap(prz->vaddr);
 			release_mem_region(prz->paddr, prz->size);
 		}
+#endif /* CONFIG_MSM_UNINIT_RAM */
 		prz->vaddr = NULL;
 	}
 	persistent_ram_free_old(prz);
