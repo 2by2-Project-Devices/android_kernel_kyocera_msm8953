@@ -9,6 +9,10 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ */
 
 #include <linux/kernel.h>
 #include <linux/err.h>
@@ -26,6 +30,7 @@
 #include <linux/msm-bus.h>
 #include <linux/dma-mapping.h>
 #include <linux/highmem.h>
+#include <linux/kcjlog.h>
 
 #include <soc/qcom/subsystem_restart.h>
 #include <soc/qcom/ramdump.h>
@@ -882,6 +887,18 @@ static irqreturn_t subsys_err_fatal_intr_handler (int irq, void *dev_id)
 							d->subsys_desc.name);
 		return IRQ_HANDLED;
 	}
+
+	if (strcmp(d->subsys_desc.name, "modem") == 0){
+		set_smem_kcjlog(SYSTEM_MODEM, KIND_FATAL);
+	}else if (strcmp(d->subsys_desc.name, "adsp") == 0) {
+		set_smem_kcjlog(SYSTEM_ADSP, KIND_FATAL);
+	}else if (strcmp(d->subsys_desc.name, "wcnss") == 0) {
+		set_smem_kcjlog(SYSTEM_PRONTO, KIND_FATAL);
+	}else{
+		set_smem_kcjlog(SYSTEM_UNKNOWN, KIND_FATAL);
+	}
+	set_smem_crash_info_data_add_line(__LINE__, __func__);
+
 	subsys_set_crash_status(d->subsys, true);
 	log_failure_reason(d);
 	subsystem_restart_dev(d->subsys);
@@ -901,6 +918,18 @@ static irqreturn_t subsys_wdog_bite_irq_handler(int irq, void *dev_id)
 			!gpio_get_value(d->subsys_desc.err_fatal_gpio))
 		panic("%s: System ramdump requested. Triggering device restart!\n",
 							__func__);
+
+	if (strcmp(d->subsys_desc.name, "modem") == 0){
+		set_smem_kcjlog(SYSTEM_MODEM, KIND_WDOG_HW);
+	}else if (strcmp(d->subsys_desc.name, "adsp") == 0) {
+		set_smem_kcjlog(SYSTEM_ADSP, KIND_WDOG_HW);
+	}else if (strcmp(d->subsys_desc.name, "wcnss") == 0) {
+		set_smem_kcjlog(SYSTEM_PRONTO, KIND_WDOG_HW);
+	}else{
+		set_smem_kcjlog(SYSTEM_UNKNOWN, KIND_WDOG_HW);
+	}
+	set_smem_crash_info_data_add_line(__LINE__, __func__);
+
 	subsys_set_crash_status(d->subsys, true);
 	log_failure_reason(d);
 	subsystem_restart_dev(d->subsys);

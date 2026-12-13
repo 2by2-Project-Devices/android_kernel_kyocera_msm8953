@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ */
 /* Copyright (c) 2010-2011, 2016 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -39,7 +43,11 @@
 
 #define APR_DEFAULT_NUM_OF_INTENTS 20
 
+#ifdef CONFIG_KYOCERA_MSND
+#define APR_OPEN_TIMEOUT_MS 60000
+#else
 #define APR_OPEN_TIMEOUT_MS 5000
+#endif
 
 enum {
 	/* If client sets the pkt_owner to APR_PKT_OWNER_DRIVER, APR

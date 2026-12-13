@@ -1,3 +1,8 @@
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2018 KYOCERA Corporation
+#
+
+
 KASAN_SANITIZE_scm.o := n
 
 CFLAGS_scm.o :=$(call as-instr,.arch_extension sec,-DREQUIRES_SEC=1)
@@ -110,3 +115,9 @@ obj-$(CONFIG_QCOM_SMCINVOKE) += smcinvoke.o
 obj-$(CONFIG_QCOM_EARLY_RANDOM)	+= early_random.o
 obj-$(CONFIG_MSM_HAB) += hab/
 obj-$(CONFIG_QCOM_QDSS_BRIDGE) += qdss_bridge.o
+
+#OEM FACT
+obj-$(CONFIG_MACH_KYOCERA_KYT32) += oem_fact.o
+
+#KC QALOG
+obj-$(CONFIG_MACH_KYOCERA_KYT32) += kclog_smem.o

@@ -9,6 +9,10 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ */
 
 #include <linux/module.h>
 #include <linux/kernel.h>
@@ -26,6 +30,7 @@
 #include <linux/cpu.h>
 #include <linux/cpu_pm.h>
 #include <linux/platform_device.h>
+#include <linux/kcjlog.h>
 #include <soc/qcom/scm.h>
 #include <soc/qcom/memory_dump.h>
 #include <soc/qcom/watchdog.h>
@@ -387,7 +392,9 @@ void msm_trigger_wdog_bite(void)
 {
 	if (!wdog_data)
 		return;
-	pr_info("Causing a watchdog bite!");
+	pr_err("Causing a watchdog bite!");
+	set_smem_kcjlog(SYSTEM_KERNEL,KIND_WDOG_HW);
+	set_kcj_crash_info();
 	__raw_writel(1, wdog_data->base + WDT0_BITE_TIME);
 	mb();
 	__raw_writel(1, wdog_data->base + WDT0_RST);
@@ -408,11 +415,11 @@ static irqreturn_t wdog_bark_handler(int irq, void *dev_id)
 	unsigned long long t = sched_clock();
 
 	nanosec_rem = do_div(t, 1000000000);
-	printk(KERN_INFO "Watchdog bark! Now = %lu.%06lu\n", (unsigned long) t,
+	printk(KERN_ERR "Watchdog bark! Now = %lu.%06lu\n", (unsigned long) t,
 		nanosec_rem / 1000);
 
 	nanosec_rem = do_div(wdog_dd->last_pet, 1000000000);
-	printk(KERN_INFO "Watchdog last pet at %lu.%06lu\n", (unsigned long)
+	printk(KERN_ERR "Watchdog last pet at %lu.%06lu\n", (unsigned long)
 		wdog_dd->last_pet, nanosec_rem / 1000);
 	if (wdog_dd->do_ipi_ping)
 		dump_cpu_alive_mask(wdog_dd);
@@ -450,6 +457,7 @@ static void configure_bark_dump(struct msm_watchdog_data *wdog_dd)
 			cmd_buf.addr = virt_to_phys(wdog_dd->scm_regsave);
 			desc.args[1] = cmd_buf.len  = PAGE_SIZE;
 			desc.arginfo = SCM_ARGS(2, SCM_RW, SCM_VAL);
+			set_kcj_regsave_addr(cmd_buf.addr);
 
 			if (!is_scm_armv8())
 				ret = scm_call(SCM_SVC_UTIL,
