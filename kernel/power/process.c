@@ -4,6 +4,10 @@
  *
  * Originally from swsusp.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2013 KYOCERA Corporation
+ */
 
 
 #undef DEBUG
@@ -170,6 +174,7 @@ int freeze_processes(void)
 	oom_kills_saved = oom_kills_count();
 	error = try_to_freeze_tasks(true);
 	if (!error) {
+		printk("checkpoint: done.");
 		__usermodehelper_set_disable_depth(UMH_DISABLED);
 		oom_killer_disable();
 
@@ -253,7 +258,7 @@ void thaw_processes(void)
 	usermodehelper_enable();
 
 	schedule();
-	printk("done.\n");
+	printk("checkpoint: restarting tasks done.\n");
 	trace_suspend_resume(TPS("thaw_processes"), 0, false);
 }
 
