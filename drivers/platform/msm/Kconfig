@@ -270,6 +270,10 @@ config QPNP_HAPTIC
 	  on the Qualcomm Technologies' QPNP PMICs. It uses the android
 	  timed-output framework.
 
+config KC_HAPTIC_TEST
+	bool "Kyocera haptic diagnostic interface"
+	depends on MACH_KYOCERA_KYT32 && QPNP_HAPTIC
+
 config GPIO_USB_DETECT
 	tristate "GPIO-based USB VBUS Detection"
 	depends on POWER_SUPPLY

@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2012-2014, 2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -42,6 +46,10 @@
 #define ITEMS_PER_LINE	16	/* 16 data items per line */
 #define MAX_LINE_LENGTH  (ADDR_LEN + (ITEMS_PER_LINE * CHARS_PER_ITEM) + 1)
 #define MAX_REG_PER_TRANSACTION	(8)
+
+#define KFBM_DISABLE 0
+#define KFBM_ENABLE  1
+static int kfbm_stat = KFBM_DISABLE;
 
 static const char *DFS_ROOT_NAME	= "spmi";
 static const mode_t DFS_MODE = S_IRUSR | S_IWUSR;
@@ -268,6 +276,9 @@ spmi_write_data(struct spmi_controller *ctrl, uint8_t *buf, int offset, int cnt)
 	uint8_t sid;
 	uint16_t addr;
 
+	if(kfbm_stat == KFBM_DISABLE)
+		return -EROFS;
+
 	while (cnt > 0) {
 		sid = (offset >> 16) & 0xF;
 		addr = offset & 0xFFFF;
@@ -488,6 +499,9 @@ static ssize_t spmi_dfs_reg_write(struct file *file, const char __user *buf,
 	u32 offset;
 	char *kbuf;
 	struct spmi_trans *trans = file->private_data;
+
+	if(kfbm_stat == KFBM_DISABLE)
+		return -EROFS;
 
 	mutex_lock(&trans->spmi_dfs_lock);
 
@@ -807,6 +821,16 @@ static void __exit spmi_dfs_destroy(void)
 }
 
 module_exit(spmi_dfs_destroy);
+
+static int oem_set_status_kfbm_enable(char *buf)
+{
+	if (strcmp(buf, "kcfactory") == 0)
+	{
+		kfbm_stat = KFBM_ENABLE;
+	}
+	return 0;
+	}
+early_param("androidboot.mode", oem_set_status_kfbm_enable);
 
 MODULE_LICENSE("GPL v2");
 MODULE_ALIAS("platform:spmi_debug_fs");

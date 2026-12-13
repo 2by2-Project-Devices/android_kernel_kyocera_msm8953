@@ -9,6 +9,11 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016-2017 KYOCERA Corporation
+ */
+#define pr_fmt(fmt)	"HAP %s: " fmt, __func__
 
 #include <linux/module.h>
 #include <linux/init.h>
@@ -356,6 +361,9 @@ struct qpnp_hap {
 	u16 lra_res_cal_period;
 	u32 timeout_ms;
 	u32 time_required_to_generate_back_emf_us;
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+	u32 value_ms;
+#endif
 	u32 vmax_mv;
 	u32 ilim_ma;
 	u32 sc_deb_cycles;
@@ -396,6 +404,73 @@ struct qpnp_hap {
 };
 
 static struct qpnp_hap *ghap;
+
+#ifdef CONFIG_KC_HAPTIC_TEST
+#include <asm/uaccess.h>
+#include <linux/miscdevice.h>
+#include <linux/fs.h>
+#include <linux/ioctl.h>
+
+static int qpnp_hap_read_reg(struct qpnp_hap *hap, u8 *data, u16 addr);
+static int qpnp_hap_write_reg(struct qpnp_hap *hap, u8 *data, u16 addr);
+
+#define VIB_GET_REG(reg, data) { \
+	qpnp_hap_read_reg(the_hap, &data, the_hap->base + reg); }
+
+#define VIB_SET_REG(reg, data) { \
+	qpnp_hap_write_reg(the_hap, &data, the_hap->base + reg); }
+
+#define VIB_TEST_IOC_MAGIC 'v'
+#define IOCTL_VIB_TEST_CTRL _IOWR(VIB_TEST_IOC_MAGIC, 1, vib_test_param)
+
+#define VIB_TEST_SET_VOLTAGE	0x0001
+#define VIB_TEST_RD_REGISTER	0x0021
+#define VIB_TEST_WR_REGISTER	0x0022
+
+#define VIB_TEST_STATUS_SUCCESS	(0)
+#define VIB_TEST_STATUS_FAIL	(-1)
+
+typedef struct {
+	u16 req_code;
+	u8 data[4];
+} vib_test_param;
+
+typedef struct {
+	u16 voltage;
+	u8 reserved[2];
+} vib_test_set_voltage_req_data;
+
+typedef struct {
+	u16 status;
+	u8 reserved[2];
+} vib_test_rsp_data;
+
+typedef struct {
+	u16 reserved;
+	u8 reg;
+	u8 data;
+} vib_test_set_rdwr_reg_req_data;
+
+typedef struct {
+	u16 reserved;
+	u8 data[2];
+} vib_test_rsp_rdwr_reg_data;
+
+static struct qpnp_hap *the_hap;
+#endif
+
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+enum vib_strength_level {
+	VIB_STRENGTH_LOW = 1,
+	VIB_STRENGTH_MED = 2,
+	VIB_STRENGTH_HIGH = 3
+};
+#define	VIB_STRENGTH_MIN	VIB_STRENGTH_LOW
+#define	VIB_STRENGTH_DEF	VIB_STRENGTH_HIGH
+#define	VIB_STRENGTH_MAX	VIB_STRENGTH_HIGH
+
+static enum vib_strength_level	vib_strength = VIB_STRENGTH_DEF;
+#endif
 
 /* helper to read a pmic register */
 static int qpnp_hap_read_reg(struct qpnp_hap *hap, u8 *data, u16 addr)
@@ -1583,6 +1658,171 @@ static enum hrtimer_restart detect_auto_res_error(struct hrtimer *timer)
 	return HRTIMER_RESTART;
 }
 
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+int g_enable_set_ex = 1;
+#define DEBUG_QPNP_HAP_SET_EX 0
+#if DEBUG_QPNP_HAP_SET_EX
+  #define debugk	printk
+#else
+  #define debugk(fmt, ...)
+#endif
+#define CHANGE_VMAX_CFG_VALUE_THRESH_MS 120
+static int qpnp_hap_set_ex(struct qpnp_hap *hap, int enable)
+{
+	u8 reg = 0;
+	int rc;
+	if (enable) {
+		debugk("on>>>> val=%d [%s]\n", hap->value_ms, current->comm);
+		if (hap->value_ms <= CHANGE_VMAX_CFG_VALUE_THRESH_MS) {
+			switch (vib_strength) {
+				case VIB_STRENGTH_LOW:
+					reg = 0x2B;
+					break;
+				case VIB_STRENGTH_MED:
+					reg = 0x2B;
+					break;
+				case VIB_STRENGTH_HIGH:
+					reg = 0x2B;
+					break;
+				default:
+					break;
+			}
+		}
+		else {
+			switch (vib_strength) {
+				case VIB_STRENGTH_LOW:
+					reg = 0x2B;
+					break;
+				case VIB_STRENGTH_MED:
+					reg = 0x2B;
+					break;
+				case VIB_STRENGTH_HIGH:
+					reg = 0x2B;
+					break;
+				default:
+					break;
+			}
+		}
+
+		//0x51
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_VMAX_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x54
+		reg = 0xcf;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_RATE_CFG1_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x55
+		reg = 0x03;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_RATE_CFG2_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x4C
+		reg = 0x00;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_ACT_TYPE_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x4D
+		reg = 0x00;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_WAV_SHAPE_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x4E
+		reg = 0x00;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_PLAY_MODE_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x5C
+		reg = 0x1B;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_BRAKE_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x4F
+		reg = 0x24;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_LRA_AUTO_RES_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0xD0
+		reg = 0xA5;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_SEC_ACCESS_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0xE3
+		reg = 0x00;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_TEST2_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x46
+		reg = 0x80;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_EN_CTL_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0x70
+		reg = 0x80;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_PLAY_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		msleep(20);
+
+		//0xD0
+		reg = 0xA5;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_SEC_ACCESS_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		//0xE3
+		reg = 0x80;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_TEST2_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+		debugk("on<<<< val=%d [%s]\n", hap->value_ms, current->comm);
+	}
+	else {
+		debugk("off>>>> val=%d [%s]\n", hap->value_ms, current->comm);
+		reg = 0x00;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_PLAY_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+
+		reg = 0x00;
+		rc = qpnp_hap_write_reg(hap, &reg, QPNP_HAP_EN_CTL_REG(hap->base));
+		if (rc) {
+			return rc;
+		}
+		debugk("off<<<< val=%d [%s]\n", hap->value_ms, current->comm);
+	}
+	return rc;
+}
+#endif
+
 /* set api for haptics */
 static int qpnp_hap_set(struct qpnp_hap *hap, int on)
 {
@@ -1590,6 +1830,12 @@ static int qpnp_hap_set(struct qpnp_hap *hap, int on)
 	int rc = 0;
 	unsigned long timeout_ns = POLL_TIME_AUTO_RES_ERR_NS;
 	u32 back_emf_delay_us = hap->time_required_to_generate_back_emf_us;
+
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+	if (g_enable_set_ex) {
+		return qpnp_hap_set_ex(hap, on);
+	}
+#endif
 
 	if (hap->play_mode == QPNP_HAP_PWM) {
 		if (on)
@@ -1698,6 +1944,9 @@ static void qpnp_hap_td_enable(struct timed_output_dev *dev, int value)
 	} else {
 		value = (value > hap->timeout_ms ?
 				 hap->timeout_ms : value);
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+		hap->value_ms = value;
+#endif
 		hap->state = 1;
 		hrtimer_start(&hap->hap_timer,
 			      ktime_set(value / 1000, (value % 1000) * 1000000),
@@ -1839,6 +2088,256 @@ static enum hrtimer_restart qpnp_hap_test_timer(struct hrtimer *timer)
 
 	return HRTIMER_NORESTART;
 }
+
+#ifdef CONFIG_KC_HAPTIC_TEST
+static int vibrator_test_open(struct inode *ip, struct file *fp)
+{
+	pr_debug("called.\n");
+	pr_debug("end.\n");
+	return 0;
+}
+
+static int vibrator_test_release(struct inode *ip, struct file *fp)
+{
+	pr_debug("called.\n");
+	pr_debug("end.\n");
+	return 0;
+}
+
+static int vibrator_test_set(int volt_mv)
+{
+	int ret = 0;
+	u8 reg = 0;
+
+	pr_debug("called. volt_mv=%dmv\n", volt_mv);
+	if (volt_mv) {
+		the_hap->vmax_mv = volt_mv;
+		ret = qpnp_hap_vmax_config(the_hap);
+		reg = 0x24;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_LRA_AUTO_RES_REG(the_hap->base));
+		reg = 0xcf;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_RATE_CFG1_REG(the_hap->base));
+		reg = 0x03;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_RATE_CFG2_REG(the_hap->base));
+		reg = 0xA5;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_SEC_ACCESS_REG(the_hap->base));
+		reg = 0x00;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_TEST2_REG(the_hap->base));
+		reg = 0x80;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_EN_CTL_REG(the_hap->base));
+		reg = 0x80;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_PLAY_REG(the_hap->base));
+		msleep(20);
+		reg = 0xA5;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_SEC_ACCESS_REG(the_hap->base));
+		reg = 0x80;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_TEST2_REG(the_hap->base));
+		if (ret < 0)
+			return ret;
+	} else {
+		reg = 0x00;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_PLAY_REG(the_hap->base));
+		reg = 0x00;
+		ret = qpnp_hap_write_reg(the_hap, &reg, QPNP_HAP_EN_CTL_REG(the_hap->base));
+		if (ret < 0)
+			return ret;
+	}
+	pr_debug("end. ret=0x%x\n", ret);
+	return ret;
+}
+
+static int vibrator_test_set_voltage(u8 *data)
+{
+	int ret = 0;
+	int volt_mv=0;
+	vib_test_set_voltage_req_data *req_data =
+	(vib_test_set_voltage_req_data *)data;
+	vib_test_rsp_data *rsp_data = (vib_test_rsp_data *)data;
+	s16 status = VIB_TEST_STATUS_SUCCESS;
+
+	pr_debug("called.\n");
+
+	volt_mv = req_data->voltage;
+
+	if (volt_mv) {
+		if ((volt_mv < QPNP_HAP_VMAX_MIN_MV) ||
+			(volt_mv > QPNP_HAP_VMAX_MAX_MV)) {
+			pr_err("Invalid voltage\n");
+			status = VIB_TEST_STATUS_FAIL;
+		}
+	}
+
+	if (status == VIB_TEST_STATUS_SUCCESS) {
+		ret = vibrator_test_set(volt_mv);
+	}
+
+	if (ret < 0) {
+		pr_err("vibrator_test_set error.ret=%d\n", ret);
+		status = VIB_TEST_STATUS_FAIL;
+	}
+
+	memset(rsp_data, 0x00, sizeof(vib_test_rsp_data));
+	rsp_data->status = (u32)status;
+
+	pr_debug("end. ret=%d\n", ret);
+	return ret;
+}
+
+static int vibrator_test_read_register(u8 *data)
+{
+	vib_test_set_rdwr_reg_req_data *req_data = (vib_test_set_rdwr_reg_req_data *)data;
+	vib_test_rsp_rdwr_reg_data *rsp_data = (vib_test_rsp_rdwr_reg_data *)data;
+
+	VIB_GET_REG(req_data->reg, req_data->data);
+
+	pr_debug("read. reg=0x%x data=0x%x\n", req_data->reg, req_data->data);
+
+	rsp_data->reserved = 0;
+	rsp_data->data[0] = req_data->reg;
+	rsp_data->data[1] = req_data->data;
+
+	return 0;
+}
+
+static int vibrator_test_write_register(u8 *data)
+{
+	vib_test_set_rdwr_reg_req_data *req_data = (vib_test_set_rdwr_reg_req_data *)data;
+	vib_test_rsp_rdwr_reg_data *rsp_data = (vib_test_rsp_rdwr_reg_data *)data;
+
+	pr_debug("write. reg=0x%x data=0x%x\n", req_data->reg, req_data->data);
+
+	VIB_SET_REG(req_data->reg, req_data->data);
+
+	rsp_data->reserved = 0;
+	return 0;
+}
+
+static long vibrator_test_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	int rc = 0;
+	int ret = 0;
+	u64 ret2 = 0;
+	vib_test_param test_param;
+	pr_debug("called. cmd=0x%08X\n", cmd);
+
+	switch (cmd) {
+	case IOCTL_VIB_TEST_CTRL:
+		pr_debug("cmd=IOCTL_VIB_TEST_CTRL\n");
+		ret2 = copy_from_user(&test_param, (void *)arg, sizeof(test_param));
+		pr_debug("copy_from_user() called. ret2=%lu\n", (long unsigned int)ret2);
+		pr_debug("copy_from_user() req_code=0x%04X,data=0x%02X%02X%02X%02X\n",
+			test_param.req_code, test_param.data[0], test_param.data[1], test_param.data[2], test_param.data[3]);
+		if (ret2) {
+			pr_err("copy_from_user() error. ret2=%lu\n", (long unsigned int)ret2);
+			rc = -EINVAL;
+			break;
+		}
+		switch (test_param.req_code) {
+		case VIB_TEST_SET_VOLTAGE:
+			pr_debug("VIB_TEST_SET_VOLTAGE\n");
+			ret = vibrator_test_set_voltage(&test_param.data[0]);
+			if (ret < 0) {
+				pr_err("vibrator_test_set_voltage() error. ret=%d\n", ret);
+			}
+			ret2 = copy_to_user((void *)arg, &test_param, sizeof(vib_test_param));
+			pr_debug("copy_to_user() called. ret2=%lu\n", (long unsigned int)ret2);
+			pr_debug("copy_to_user() req_code=0x%04X,data=0x%02X%02X%02X%02X\n",
+				test_param.req_code, test_param.data[0], test_param.data[1], test_param.data[2], test_param.data[3]);
+			if (ret2) {
+				pr_err("copy_to_user() error. ret2=%lu\n", (long unsigned int)ret2);
+				rc = -EINVAL;
+			}
+			break;
+		case VIB_TEST_RD_REGISTER:
+			pr_debug("VIB_TEST_RD_REGISTER\n");
+			vibrator_test_read_register(&test_param.data[0]);
+			ret2 = copy_to_user((void *)arg, &test_param, sizeof(vib_test_param));
+			if (ret2) {
+				pr_err("VIB_TEST_RD_REGISTER error ret2=%llu\n", ret2);
+				rc = -EINVAL;
+			}
+			break;
+		case VIB_TEST_WR_REGISTER:
+			pr_debug("VIB_TEST_WR_REGISTER\n");
+			vibrator_test_write_register(&test_param.data[0]);
+			ret2 = copy_to_user((void *)arg, &test_param, sizeof(vib_test_param));
+			if (ret2) {
+				pr_err("VIB_TEST_RD_REGISTER error ret2=%llu\n", ret2);
+				rc = -EINVAL;
+			}
+			break;
+		default:
+			pr_err("req_code error. req_code=0x%04X\n", test_param.req_code);
+			rc = -EINVAL;
+			break;
+		}
+		break;
+	default:
+		pr_err("cmd error. cmd=0x%08X\n", cmd);
+		rc = -EINVAL;
+		break;
+	}
+
+	pr_debug("end. rc=%d\n", rc);
+	return rc;
+}
+
+static const struct file_operations vibrator_test_fops = {
+	.owner			= THIS_MODULE,
+	.open			= vibrator_test_open,
+	.release		= vibrator_test_release,
+	.unlocked_ioctl	= vibrator_test_ioctl,
+};
+
+static struct miscdevice vibrator_test_dev = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name = "kc_vibrator_test",
+	.fops = &vibrator_test_fops,
+};
+
+void vibrator_test_init(void)
+{
+	misc_register(&vibrator_test_dev);
+}
+#endif
+
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+static ssize_t strength_show(struct device *dev,
+					struct device_attribute *attr,
+					char *buf)
+{
+
+	return scnprintf(buf, PAGE_SIZE, "%u\n", (unsigned int)vib_strength);
+}
+
+
+static ssize_t strength_store(struct device *dev,
+					 struct device_attribute *attr,
+					 const char *buf, size_t size)
+{
+	int res;
+	unsigned long tmp;
+	enum vib_strength_level vib_level;
+
+	res = kstrtoul(buf, 0, &tmp);
+	if (res < 0)
+		return -1;
+
+	vib_level = (enum vib_strength_level)tmp;
+	if (vib_level < VIB_STRENGTH_MIN)
+		vib_level = VIB_STRENGTH_MIN;
+	if (vib_level > VIB_STRENGTH_MAX)
+		vib_level = VIB_STRENGTH_MAX;
+
+	vib_strength = vib_level;
+
+	pr_debug("receive strength=%u\n", (unsigned int)vib_strength);
+
+	return size;
+}
+
+static DEVICE_ATTR(strength, S_IRUGO | S_IWUSR, strength_show, strength_store);
+#endif
 
 /* suspend routines to turn off haptics */
 #ifdef CONFIG_PM
@@ -2607,8 +3106,20 @@ static int qpnp_haptic_probe(struct spmi_device *spmi)
 		hap->vcc_pon = vcc_pon;
 	}
 
+#ifndef QUALCOMM_ORIGINAL_FEATURE
+	rc = device_create_file(hap->timed_dev.dev, &dev_attr_strength);
+	if (rc < 0)
+	{
+		pr_err("device_create_file() ERROR rc=%d\n", rc);
+		goto sysfs_fail;
+	}
+#endif
+
 	ghap = hap;
 
+#ifdef CONFIG_KC_HAPTIC_TEST
+	the_hap = hap;
+#endif
 	return 0;
 
 sysfs_fail:
@@ -2679,6 +3190,9 @@ static struct spmi_driver qpnp_haptic_driver = {
 
 static int __init qpnp_haptic_init(void)
 {
+#ifdef CONFIG_KC_HAPTIC_TEST
+	vibrator_test_init();
+#endif
 	return spmi_driver_register(&qpnp_haptic_driver);
 }
 module_init(qpnp_haptic_init);

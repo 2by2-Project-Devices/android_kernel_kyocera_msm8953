@@ -9,6 +9,15 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2013 KYOCERA Corporation
+ * (C) 2014 KYOCERA Corporation
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/module.h>
 #include <linux/init.h>
@@ -31,6 +40,10 @@
 #include <linux/qpnp/power-on.h>
 #include <linux/qpnp/qpnp-pbs.h>
 #include <linux/qpnp-misc.h>
+#include <linux/wakelock.h>
+#include <linux/key_dm_driver.h>
+#include <linux/gpio_keys.h>
+#include <soc/qcom/smem.h>
 
 #define CREATE_MASK(NUM_BITS, POS) \
 	((unsigned char) (((1 << (NUM_BITS)) - 1) << (POS)))
@@ -162,6 +175,14 @@
 /* Wakeup event timeout */
 #define WAKEUP_TIMEOUT_MSEC			3000
 
+#ifdef PWRKEY_DEBUG
+#define PWRKEY_DBG_PRINT(fmt, ...) printk(KERN_ERR fmt, ##__VA_ARGS__)
+#else
+#define PWRKEY_DBG_PRINT(fmt, ...) printk(KERN_DEBUG fmt, ##__VA_ARGS__)
+#endif
+
+static bool g_kdm_pwrkey_check = false;
+
 enum qpnp_pon_version {
 	QPNP_PON_GEN1_V1,
 	QPNP_PON_GEN1_V2,
@@ -237,6 +258,9 @@ struct qpnp_pon {
 static struct qpnp_pon *sys_reset_dev;
 static DEFINE_SPINLOCK(spon_list_slock);
 static LIST_HEAD(spon_dev_list);
+
+static struct delayed_work resin_work;
+static struct qpnp_pon *resin_pon;
 
 static u32 s1_delay[PON_S1_COUNT_MAX + 1] = {
 	0 , 32, 56, 80, 138, 184, 272, 408, 608, 904, 1352, 2048,
@@ -822,6 +846,21 @@ static int qpnp_pon_store_and_clear_warm_reset(struct qpnp_pon *pon)
 	return 0;
 }
 
+/*======The debug function for development======*/
+#include <linux/rtc.h>
+static void key_debug_marker(char *annotation, u32 key_status)
+{
+	struct timespec ts;
+	struct rtc_time tm;
+
+	getnstimeofday(&ts);
+	rtc_time_to_tm(ts.tv_sec, &tm);
+	pr_err("%s %d %d-%02d-%02d %02d:%02d:%02d.%09lu UTC\n",
+		annotation, key_status, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+		tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec);
+}
+/*==============================================*/
+
 static int
 qpnp_pon_input_dispatch(struct qpnp_pon *pon, u32 pon_type)
 {
@@ -885,6 +924,11 @@ qpnp_pon_input_dispatch(struct qpnp_pon *pon, u32 pon_type)
 			pon->kpdpwr_last_release_time = ktime_get();
 	}
 
+	if(cfg->pon_type == PON_RESIN) {
+		if(gpio_keys_smlpress_check(cfg->key_code, !!key_status))
+			return -EPERM;
+	}
+
 	/* simulate press event in case release event occured
 	 * without a press event
 	 */
@@ -893,8 +937,19 @@ qpnp_pon_input_dispatch(struct qpnp_pon *pon, u32 pon_type)
 		input_sync(pon->pon_input);
 	}
 
+	PWRKEY_DBG_PRINT("%s: %x\n", __func__, g_kdm_pwrkey_check);
+	if (g_kdm_pwrkey_check) {
+		key_set_code(cfg->key_code);
+	} else {
+	key_debug_marker("pwrkey input report", pon_rt_sts & pon_rt_bit);
 	input_report_key(pon->pon_input, cfg->key_code, key_status);
 	input_sync(pon->pon_input);
+	}
+
+	if (pon_rt_sts & pon_rt_bit)
+		pr_info("checkpoint: %s: PwKey Pressed\n", __func__);
+	else
+		pr_info("checkpoint: %s: PwKey Released\n", __func__);
 
 	cfg->old_state = !!key_status;
 
@@ -918,14 +973,23 @@ static irqreturn_t qpnp_kpdpwr_bark_irq(int irq, void *_pon)
 	return IRQ_HANDLED;
 }
 
-static irqreturn_t qpnp_resin_irq(int irq, void *_pon)
+static void resin_work_func(struct work_struct *work)
 {
 	int rc;
-	struct qpnp_pon *pon = _pon;
+	struct qpnp_pon *pon = resin_pon;
 
 	rc = qpnp_pon_input_dispatch(pon, PON_RESIN);
 	if (rc)
 		dev_err(&pon->spmi->dev, "Unable to send input event\n");
+}
+
+static irqreturn_t qpnp_resin_irq(int irq, void *_pon)
+{
+	struct qpnp_pon *pon = _pon;
+
+	resin_pon = pon;
+	schedule_delayed_work(&resin_work, 0);
+
 	return IRQ_HANDLED;
 }
 
@@ -1084,6 +1148,30 @@ static irqreturn_t qpnp_resin_bark_irq(int irq, void *_pon)
 err_exit:
 	return IRQ_HANDLED;
 }
+
+unsigned char pwrkey_cmd(unsigned char cmd, int *val)
+{
+	uint8_t ret = 1;
+
+	PWRKEY_DBG_PRINT("%s: cmd:%d\n", __func__, cmd);
+	switch (cmd) {
+		case KEY_DM_CHECK_COMMAND:
+		PWRKEY_DBG_PRINT("%s: %x %x\n", __func__, g_kdm_pwrkey_check, val[0]);
+			if (val[0]) {
+				g_kdm_pwrkey_check = true;
+			} else {
+				g_kdm_pwrkey_check = false;
+			}
+			ret = 0;
+			break;
+
+		default:
+			printk(KERN_ERR "%s: %d\n", __func__, cmd);
+			break;
+	}
+	return ret;
+}
+EXPORT_SYMBOL(pwrkey_cmd);
 
 static int
 qpnp_config_pull(struct qpnp_pon *pon, struct qpnp_pon_config *cfg)
@@ -2049,6 +2137,7 @@ static int pon_register_twm_notifier(struct qpnp_pon *pon)
 static int qpnp_pon_probe(struct spmi_device *spmi)
 {
 	struct qpnp_pon *pon;
+	const u32 *kc_boot_reason;
 	struct resource *pon_resource;
 	struct device_node *node = NULL;
 	u32 delay = 0, s3_debounce = 0;
@@ -2294,6 +2383,7 @@ static int qpnp_pon_probe(struct spmi_device *spmi)
 	dev_set_drvdata(&spmi->dev, pon);
 
 	INIT_DELAYED_WORK(&pon->bark_work, bark_work_func);
+	INIT_DELAYED_WORK(&resin_work, resin_work_func);
 
 	/* register the PON configurations */
 	rc = qpnp_pon_config_init(pon);
@@ -2422,6 +2512,13 @@ static int qpnp_pon_probe(struct spmi_device *spmi)
 	} else {
 		boot_reason = ffs(pon_sts);
 	}
+
+	/* Retain the PMIC reason if the bootloader left no vendor record. */
+	kc_boot_reason = kc_smem_alloc(SMEM_KC_POWER_ON_STATUS_INFO,
+				       KCC_SMEM_KC_POWER_ON_STATUS_INFO_SIZE);
+	if (kc_boot_reason)
+		boot_reason = *kc_boot_reason;
+	printk(KERN_NOTICE "Boot Reason = 0x%08x\n", boot_reason);
 
 	/* config whether store the hard reset reason */
 	pon->store_hard_reset_reason = of_property_read_bool(
