@@ -10,6 +10,11 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
 
 #define pr_fmt(fmt) "%s: " fmt, __func__
 
@@ -412,6 +417,7 @@ struct cpr_regulator {
 #define CPR_DEBUG_MASK_API	BIT(1)
 
 static int cpr_debug_enable;
+static int cpr_serial_num;
 #if defined(CONFIG_DEBUG_FS)
 static struct dentry *cpr_debugfs_base;
 #endif
@@ -420,6 +426,7 @@ static DEFINE_MUTEX(cpr_regulator_list_mutex);
 static LIST_HEAD(cpr_regulator_list);
 
 module_param_named(debug_enable, cpr_debug_enable, int, S_IRUGO | S_IWUSR);
+module_param_named(serial_num, cpr_serial_num, uint, S_IRUGO | S_IWUSR);
 #define cpr_debug(cpr_vreg, message, ...) \
 	do { \
 		if (cpr_debug_enable & CPR_DEBUG_MASK_API) \
@@ -1873,6 +1880,25 @@ static int cpr_adjust_init_voltages(struct device_node *of_node,
 	return rc;
 }
 
+#define QFPROM_RAW_REG_BASE    0x000A0120
+#define QFPROM_RAW_ACCESS_SIZE 0x1000
+
+#define QFPROM_RAW_SERIAL_NUM(base)        (base + 0x8)
+
+static int cpr_read_serial_num( void )
+{
+	void __iomem *image, *reg_address;
+	unsigned long read_value;
+
+	image = ioremap(QFPROM_RAW_REG_BASE, QFPROM_RAW_ACCESS_SIZE);
+	reg_address = QFPROM_RAW_SERIAL_NUM(image);
+	read_value = readl_relaxed(reg_address);
+
+	iounmap(image);
+
+	return read_value;
+}
+
 /*
  * Property qcom,cpr-fuse-init-voltage specifies the fuse position of the
  * initial voltage for each fuse corner. MSB of the fuse value is a sign
@@ -1988,6 +2014,8 @@ static int cpr_pvs_per_corner_init(struct device_node *of_node,
 done:
 	kfree(tmp);
 	kfree(ref_uv);
+
+	cpr_serial_num = cpr_read_serial_num();
 
 	return rc;
 }
