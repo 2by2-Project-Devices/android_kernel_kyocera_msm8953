@@ -8,6 +8,10 @@
  *  Moan early if gcc is old, avoiding bogus kernels - Paul Gortmaker, May '96
  *  Simplified starting of init:  Michael A. Griffith <grif@acm.org>
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #define DEBUG		/* Enable initcall_debug */
 
@@ -500,6 +504,24 @@ static void __init mm_init(void)
 	vmalloc_init();
 }
 
+static void print_checkpoint(const char *msg)
+{
+	void __iomem *sclk_addr;
+	long tmp;
+	unsigned int sclk_ms;
+
+	sclk_addr = ioremap(0x4a3000, 4);
+	if (sclk_addr) {
+		tmp = (long)readl(sclk_addr);
+		iounmap(sclk_addr);
+		sclk_ms = tmp * 1000 / 32768;
+		pr_info("checkpoint: %s sclk_time=%ums\n", msg, sclk_ms);
+	}
+	else {
+		pr_info("checkpoint: %s\n",msg);
+	}
+}
+
 asmlinkage __visible void __init start_kernel(void)
 {
 	char *command_line;
@@ -562,6 +584,8 @@ asmlinkage __visible void __init start_kernel(void)
 	sort_main_extable();
 	trap_init();
 	mm_init();
+
+	print_checkpoint("Kernel startup entry point after mm_init()");
 
 	/*
 	 * Set up the scheduler prior starting any interrupts (such as the
@@ -682,6 +706,8 @@ asmlinkage __visible void __init start_kernel(void)
 	}
 
 	ftrace_init();
+
+	print_checkpoint("start_kernel before rest_init()");
 
 	/* Do the rest non-__init'ed, we're now alive */
 	rest_init();
@@ -880,6 +906,7 @@ static void __init do_initcalls(void)
  */
 static void __init do_basic_setup(void)
 {
+	pr_info("checkpoint: do_basic_setup begin\n");
 	cpuset_init_smp();
 	usermodehelper_init();
 	shmem_init();
@@ -889,6 +916,7 @@ static void __init do_basic_setup(void)
 	usermodehelper_enable();
 	do_initcalls();
 	random_int_secret_init();
+	pr_info("checkpoint: do_basic_setup end\n");
 }
 
 static void __init do_pre_smp_initcalls(void)
