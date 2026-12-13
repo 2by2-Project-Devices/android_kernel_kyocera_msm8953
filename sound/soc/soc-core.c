@@ -1,4 +1,8 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2017 KYOCERA Corporation
+ */
+/*
  * soc-core.c  --  ALSA SoC Audio Layer
  *
  * Copyright 2005 Wolfson Microelectronics PLC.
@@ -113,8 +117,13 @@ static int format_register_str(struct snd_soc_codec *codec,
 	WARN_ON(len > 63);
 
 	/* +2 for ': ' and + 1 for '\n' */
+#ifdef CONFIG_KYOCERA_MSND
+	if (wordsize + regsize + 1 + 1 != len)
+		return -EINVAL;
+#else
 	if (wordsize + regsize + 2 + 1 != len)
 		return -EINVAL;
+#endif
 
 	ret = snd_soc_read(codec, reg);
 	if (ret < 0) {
@@ -125,7 +134,11 @@ static int format_register_str(struct snd_soc_codec *codec,
 	}
 
 	/* prepare the buffer */
+#ifdef CONFIG_KYOCERA_MSND
+	snprintf(tmpbuf, len + 1, "%.*x:%s\n", wordsize, reg, regbuf);
+#else
 	snprintf(tmpbuf, len + 1, "%.*x: %s\n", wordsize, reg, regbuf);
+#endif
 	/* copy it back to the caller without the '\0' */
 	memcpy(buf, tmpbuf, len);
 
@@ -144,9 +157,11 @@ static ssize_t soc_codec_reg_show(struct snd_soc_codec *codec, char *buf,
 
 	wordsize = min_bytes_needed(codec->driver->reg_cache_size) * 2;
 	regsize = codec->driver->reg_word_size * 2;
-
+#ifdef CONFIG_KYOCERA_MSND
+	len = wordsize + regsize + 1 + 1;
+#else
 	len = wordsize + regsize + 2 + 1;
-
+#endif
 	if (!codec->driver->reg_cache_size)
 		return 0;
 
@@ -176,6 +191,22 @@ static ssize_t soc_codec_reg_show(struct snd_soc_codec *codec, char *buf,
 
 	return total;
 }
+
+#ifdef CONFIG_KYOCERA_MSND
+ssize_t snd_soc_codec_reg_show(struct snd_soc_codec *codec, char *buf,
+				  size_t count, loff_t pos)
+{
+	size_t total = 0;
+/**/
+	pr_err("%s %d PAGE_SIZE=D'%d\n",__func__, __LINE__, (int)PAGE_SIZE);
+	count = PAGE_SIZE;
+	total = soc_codec_reg_show( codec,buf, count, pos);
+
+	pr_err("strlen=D'%d total=D'%d\n", (int)strlen(buf), (int)total);
+	return total;
+}
+#endif
+
 
 static ssize_t codec_reg_show(struct device *dev,
 	struct device_attribute *attr, char *buf)

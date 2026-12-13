@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ */
 /*  Copyright (c) 2012-2016, 2019 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -28,8 +32,11 @@
 #include "q6voice.h"
 #include <sound/adsp_err.h>
 
+#ifdef CONFIG_KYOCERA_MSND
+#define TIMEOUT_MS 1000
+#else
 #define TIMEOUT_MS 300
-
+#endif
 
 #define CMD_STATUS_SUCCESS 0
 #define CMD_STATUS_FAIL 1

@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2015,2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -30,7 +34,12 @@
 
 #define MAX_NUM_IRQS 14
 #define NUM_IRQ_REGS 2
+#ifdef CONFIG_KYOCERA_MSND
+static int		WCD9XXX_SYSTEM_RESUME_TIMEOUT_MS = 30000;
+static int		g_wcd9xxx_err[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, };
+#else
 #define WCD9XXX_SYSTEM_RESUME_TIMEOUT_MS 700
+#endif
 
 #define BYTE_BIT_MASK(nr) (1UL << ((nr) % BITS_PER_BYTE))
 #define BIT_BYTE(nr) ((nr) / BITS_PER_BYTE)
@@ -94,6 +103,33 @@ struct wcd9xxx_spmi_map {
 };
 
 struct wcd9xxx_spmi_map map;
+
+#ifdef CONFIG_KYOCERA_MSND
+int kc_wcd9xxx_get_log(
+	char*						in_char_p,
+	int							in_size )
+{
+	int							w_i;
+/**/
+	w_i = 0;
+	w_i += sprintf( &in_char_p[w_i], "00:" );
+	w_i += sprintf( &in_char_p[w_i], "%02x%02x%02x%02x ", g_wcd9xxx_err[0], g_wcd9xxx_err[1], g_wcd9xxx_err[2], g_wcd9xxx_err[3] );
+	w_i += sprintf( &in_char_p[w_i], "%02x", atomic_read(&map.pm_lock.count) );
+	w_i += sprintf( &in_char_p[w_i], "\n" );
+
+	in_char_p[w_i] = 0;
+	pr_err( "%s %d w_i=D'%d %s\n", __FILE__, __LINE__, w_i, in_char_p );
+
+	return w_i;
+}
+#endif
+#ifdef CONFIG_KYOCERA_MSND
+void wcd9xxx_spmi_set_SYSTEM_RESUME_TIMEOUT( unsigned int in_time )
+{
+	pr_err( "%s timeout=%d -> %d", __func__, WCD9XXX_SYSTEM_RESUME_TIMEOUT_MS, in_time );
+	WCD9XXX_SYSTEM_RESUME_TIMEOUT_MS = in_time;
+}
+#endif
 
 void wcd9xxx_spmi_enable_irq(int irq)
 {
@@ -178,6 +214,9 @@ int wcd9xxx_spmi_request_irq(int irq, irq_handler_t handler,
 				irq_flags,
 				name, priv);
 		if (rc < 0) {
+#ifdef CONFIG_KYOCERA_MSND
+		g_wcd9xxx_err[0]++;
+#endif
 			dev_err(&map.spmi[BIT_BYTE(irq)]->dev,
 				"Can't request %d IRQ\n", irq);
 			return rc;
@@ -216,6 +255,9 @@ static irqreturn_t wcd9xxx_spmi_irq_handler(int linux_irq, void *data)
 	unsigned long status[NUM_IRQ_REGS] = {0};
 
 	if (unlikely(wcd9xxx_spmi_lock_sleep() == false)) {
+#ifdef CONFIG_KYOCERA_MSND
+		g_wcd9xxx_err[1]++;
+#endif
 		pr_err("Failed to hold suspend\n");
 		return IRQ_NONE;
 	}
@@ -285,6 +327,9 @@ int wcd9xxx_spmi_suspend(pm_message_t pmesg)
 							WCD9XXX_PM_ASLEEP) ==
 							WCD9XXX_PM_SLEEPABLE,
 							HZ))) {
+#ifdef CONFIG_KYOCERA_MSND
+		g_wcd9xxx_err[2]++;
+#endif
 			pr_debug("%s: suspend failed state %d, wlock %d\n",
 				 __func__, map.pm_state,
 				 map.wlock_holders);
@@ -362,6 +407,9 @@ bool wcd9xxx_spmi_lock_sleep(void)
 						 WCD9XXX_PM_AWAKE)),
 					msecs_to_jiffies(
 					WCD9XXX_SYSTEM_RESUME_TIMEOUT_MS))) {
+#ifdef CONFIG_KYOCERA_MSND
+		g_wcd9xxx_err[3]++;
+#endif
 		pr_warn("%s: system didn't resume within %dms, s %d, w %d\n",
 			__func__,
 			WCD9XXX_SYSTEM_RESUME_TIMEOUT_MS, map.pm_state,

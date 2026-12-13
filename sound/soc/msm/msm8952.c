@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2015-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -49,6 +53,10 @@
 
 #define DEFAULT_MCLK_RATE 9600000
 
+#ifdef CONFIG_KYOCERA_MSND_SMART_SONIC
+#define KC_RCVAMP_ENABLE  0x1
+#endif
+
 #define WCD_MBHC_DEF_RLOADS 5
 #define MAX_WSA_CODEC_NAME_LENGTH 80
 #define MSM_DT_MAX_PROP_SIZE 80
@@ -76,6 +84,11 @@ static atomic_t quat_mi2s_clk_ref;
 static atomic_t quin_mi2s_clk_ref;
 static atomic_t auxpcm_mi2s_clk_ref;
 
+#ifdef CONFIG_KYOCERA_MSND_SMART_SONIC
+static int kc_msm8x16_ext_rcv_pamp;
+static int kc_ext_rcv_amp_gpio_ctrl = -1;
+#endif
+
 static int msm8952_enable_dig_cdc_clk(struct snd_soc_codec *codec, int enable,
 					bool dapm);
 static bool msm8952_swap_gnd_mic(struct snd_soc_codec *codec);
@@ -83,6 +96,10 @@ static int msm8952_mclk_event(struct snd_soc_dapm_widget *w,
 			      struct snd_kcontrol *kcontrol, int event);
 static int msm8952_wsa_switch_event(struct snd_soc_dapm_widget *w,
 			      struct snd_kcontrol *kcontrol, int event);
+
+#ifdef CONFIG_KYOCERA_MSND_SMART_SONIC
+static int kc_msm8x16_ext_rcvamp_event(struct snd_soc_dapm_widget *w, struct snd_kcontrol *k, int event);
+#endif
 
 /*
  * Android L spec
@@ -96,10 +113,29 @@ static struct wcd_mbhc_config mbhc_cfg = {
 	.mono_stero_detection = false,
 	.swap_gnd_mic = NULL,
 	.hs_ext_micbias = false,
+#ifdef CONFIG_KYOCERA_MSND_PTT
+	.gpio_irq_ptt = 0,
+	.gpio_level_push_ptt = PTT_SW_LEVEL_PUSH,
+	.ptt_irq_state = 0xFF,
+	.ptt_poll_state = 0xFF,
+	.ptt_poll_cnt = 0,
+	.ptt_req_flag = false,
+#endif
+#ifdef CONFIG_KYOCERA_MSND
+	.key_code[0] = KEY_MEDIA,
+	.key_code[1] = KEY_VOLUMEUP,
+	.key_code[2] = KEY_VOLUMEDOWN,
+#ifdef CONFIG_KYOCERA_MSND_PTT
+	.key_code[3] = KEY_SEND,
+#else
+	.key_code[3] = 0,
+#endif
+#else
 	.key_code[0] = KEY_MEDIA,
 	.key_code[1] = KEY_VOICECOMMAND,
 	.key_code[2] = KEY_VOLUMEUP,
 	.key_code[3] = KEY_VOLUMEDOWN,
+#endif
 	.key_code[4] = 0,
 	.key_code[5] = 0,
 	.key_code[6] = 0,
@@ -212,6 +248,9 @@ static const struct snd_soc_dapm_widget msm8952_dapm_widgets[] = {
 	SND_SOC_DAPM_SUPPLY("VDD_WSA_SWITCH", SND_SOC_NOPM, 0, 0,
 	msm8952_wsa_switch_event,
 	SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+#ifdef CONFIG_KYOCERA_MSND_SMART_SONIC
+  SND_SOC_DAPM_SPK("Rcv amp", kc_msm8x16_ext_rcvamp_event),
+#endif
 };
 
 static int config_hph_compander_gpio(bool enable)
@@ -307,6 +346,11 @@ int is_us_eu_switch_gpio_support(struct platform_device *pdev,
 
 	pr_debug("%s\n", __func__);
 
+#ifdef CONFIG_KYOCERA_MSND_PTT
+	mbhc_cfg.gpio_irq_ptt = of_get_named_gpio(pdev->dev.of_node,
+					"qcom,ptt-sw-gpios", 0);
+#endif
+
 	/* check if US-EU GPIO is supported */
 	pdata->us_euro_gpio = of_get_named_gpio(pdev->dev.of_node,
 					"qcom,cdc-us-euro-gpios", 0);
@@ -365,6 +409,92 @@ static int msm_auxpcm_be_params_fixup(struct snd_soc_pcm_runtime *rtd,
 
 	return 0;
 }
+
+#ifdef CONFIG_KYOCERA_MSND_SMART_SONIC
+static void kc_msm8x16_ext_rcv_power_amp_enable(u32 enable)
+{
+	if (enable) {
+		pr_debug("%s: Enabled RCV_ON  (MSM8909 GPIO[%d])\n",__func__, kc_ext_rcv_amp_gpio_ctrl);
+		gpio_direction_output(kc_ext_rcv_amp_gpio_ctrl, 1);
+		pr_debug("%s: Delay 15ms\n",__func__);
+		usleep_range(15000, 15000);
+	} else {
+		pr_debug("%s: Disabled RCV_ON  (MSM8909 GPIO[%d])\n",__func__, kc_ext_rcv_amp_gpio_ctrl);
+		gpio_direction_output(kc_ext_rcv_amp_gpio_ctrl, 0);
+	}
+
+	pr_debug("%s: %s external receiver PAs.\n", __func__,
+		enable ? "Enable" : "Disable");
+}
+
+static void kc_msm8x16_ext_rcv_power_amp_on(u32 rcv)
+{
+	if (gpio_is_valid(kc_ext_rcv_amp_gpio_ctrl)){
+		if (rcv & KC_RCVAMP_ENABLE) {
+			pr_debug("%s:Enable left and right receiver case spk = 0x%x\n",
+				__func__, rcv);
+
+			kc_msm8x16_ext_rcv_pamp |= rcv;
+
+			if (kc_msm8x16_ext_rcv_pamp & KC_RCVAMP_ENABLE) {
+				pr_debug("%s  enable power", __func__);
+				kc_msm8x16_ext_rcv_power_amp_enable(1);
+			}
+		} else  {
+			pr_err("%s: Invalid external receiver ampl. rcv = 0x%x\n",
+				__func__, rcv);
+		}
+	}
+}
+
+static void kc_msm8x16_ext_rcv_power_amp_off(u32 rcv)
+{
+	if (gpio_is_valid(kc_ext_rcv_amp_gpio_ctrl)) {
+		if (rcv & KC_RCVAMP_ENABLE) {
+			pr_debug("%s Disable left and right receiver case rcv = 0x%08x",
+				__func__, rcv);
+
+			kc_msm8x16_ext_rcv_pamp &= ~rcv;
+
+			if (!kc_msm8x16_ext_rcv_pamp) {
+				pr_debug("%s  disable power", __func__);
+				kc_msm8x16_ext_rcv_power_amp_enable(0);
+				kc_msm8x16_ext_rcv_pamp = 0;
+			}
+		 } else  {
+			pr_err("%s: ERROR : Invalid Ext Rcv Ampl. spk = 0x%08x\n",
+				__func__, rcv);
+		}
+	}
+}
+
+static int kc_msm8x16_ext_rcvamp_event(struct snd_soc_dapm_widget *w,
+			struct snd_kcontrol *k, int event)
+{
+	pr_debug("%s()\n", __func__);
+
+	if (SND_SOC_DAPM_EVENT_ON(event)) {
+        if (!strncmp(w->name, "Rcv amp", 8)) {
+			kc_msm8x16_ext_rcv_power_amp_on(KC_RCVAMP_ENABLE);
+		} else {
+			pr_err("%s() Invalid Receiver Widget = %s\n",
+				__func__, w->name);
+			return -EINVAL;
+		}
+	} else {
+
+        if (!strncmp(w->name, "Rcv amp", 8)) {
+			kc_msm8x16_ext_rcv_power_amp_off(KC_RCVAMP_ENABLE);
+		} else {
+			pr_err("%s() Invalid Receiver Widget = %s\n",
+				__func__, w->name);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+#endif
 
 static int msm_mi2s_rx_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 				struct snd_pcm_hw_params *params)
@@ -1608,7 +1738,11 @@ static void *def_msm8952_wcd_mbhc_cal(void)
 		return NULL;
 
 #define S(X, Y) ((WCD_MBHC_CAL_PLUG_TYPE_PTR(msm8952_wcd_cal)->X) = (Y))
+#ifdef CONFIG_KYOCERA_MSND
+	S(v_hs_max, 1700);
+#else
 	S(v_hs_max, 1500);
+#endif
 #undef S
 #define S(X, Y) ((WCD_MBHC_CAL_BTN_DET_PTR(msm8952_wcd_cal)->X) = (Y))
 	S(num_btn, WCD_MBHC_DEF_BUTTONS);
@@ -1631,6 +1765,18 @@ static void *def_msm8952_wcd_mbhc_cal(void)
 	 * 210-290 == Button 2
 	 * 360-680 == Button 3
 	 */
+#ifdef CONFIG_KYOCERA_MSND
+	btn_low[0] =	275;
+	btn_high[0] =	275;
+	btn_low[1] =	387;
+	btn_high[1] =	387;
+	btn_low[2] =	537;
+	btn_high[2] =	537;
+	btn_low[3] =	537;
+	btn_high[3] =	537;
+	btn_low[4] =	537;
+	btn_high[4] =	537;
+#else
 	btn_low[0] = 75;
 	btn_high[0] = 75;
 	btn_low[1] = 150;
@@ -1641,6 +1787,7 @@ static void *def_msm8952_wcd_mbhc_cal(void)
 	btn_high[3] = 450;
 	btn_low[4] = 500;
 	btn_high[4] = 500;
+#endif
 
 	return msm8952_wcd_cal;
 }
@@ -3152,6 +3299,21 @@ parse_mclk_freq:
 	}
 	pdata->mclk_freq = id;
 
+#ifdef CONFIG_KYOCERA_MSND_SMART_SONIC
+	kc_ext_rcv_amp_gpio_ctrl = of_get_named_gpio(pdev->dev.of_node,
+				"kc,rcv-amp-gpio-ctrl", 0);
+	if (kc_ext_rcv_amp_gpio_ctrl < 0) {
+		dev_err(&pdev->dev, "Looking up %s propertyd %d\n", pdev->dev.of_node->full_name, kc_ext_rcv_amp_gpio_ctrl);
+	} else {
+		ret = gpio_request(kc_ext_rcv_amp_gpio_ctrl, "RECEIVER_AMP_ON");
+		if (ret) {
+			dev_err(card->dev,
+					"%s: Failed to request rcvr gpio on %d\n", __func__, kc_ext_rcv_amp_gpio_ctrl);
+			goto err;
+		}
+	}
+#endif
+
 	/*reading the gpio configurations from dtsi file*/
 	ret = msm_gpioset_initialize(CLIENT_WCD_INT, &pdev->dev);
 	if (ret < 0) {
@@ -3371,6 +3533,12 @@ err:
 	}
 err1:
 	devm_kfree(&pdev->dev, pdata);
+#ifdef CONFIG_KYOCERA_MSND_SMART_SONIC
+	if (kc_ext_rcv_amp_gpio_ctrl >= 0) {
+		gpio_free(kc_ext_rcv_amp_gpio_ctrl);
+		kc_ext_rcv_amp_gpio_ctrl = -1;
+	}
+#endif
 	return ret;
 }
 

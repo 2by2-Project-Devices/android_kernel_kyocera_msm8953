@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 /* Copyright (c) 2015-2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -44,6 +48,9 @@
 #include "wcd-mbhc-v2.h"
 #include "msm8916-wcd-irq.h"
 #include "msm8x16_wcd_registers.h"
+#ifdef CONFIG_SENSORS_SOUND_VIB_PREVENTION
+#include <linux/sensor_prevention.h>
+#endif
 
 #define MSM8X16_WCD_RATES (SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000 |\
 			SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_48000)
@@ -313,6 +320,40 @@ struct msm8x16_wcd_spmi msm8x16_wcd_modules[MAX_MSM8X16_WCD_DEVICE];
 static void *adsp_state_notifier;
 
 static struct snd_soc_codec *registered_codec;
+
+#ifdef CONFIG_KYOCERA_MSND
+void kc_msm8x16_wcd_write(
+	unsigned short	addr,
+	unsigned short	mask,
+	unsigned short	value )
+{
+	snd_soc_update_bits( registered_codec, addr, mask, value );
+	pr_err( "%s:0xf0000000 %d addr=0x%x mask=0x%x value=0x%x\n", __func__, __LINE__, addr, mask, value );
+
+	return;
+}
+
+unsigned short kc_msm8x16_wcd_read(
+	unsigned short	addr )
+{
+	unsigned short	w_value;
+/**/
+	w_value = snd_soc_read( registered_codec, addr );
+	pr_err( "%s:0xf0000000 %d addr=0x%x value=0x%x\n", __func__, __LINE__, addr, w_value );
+
+	return w_value;
+}
+
+ssize_t kc_msm8x16_wcd_read_all( char *buf, size_t count, loff_t pos )
+{
+	ssize_t						ret;
+/**/
+	pr_err( "%s:0xf0000000 %d\n", __func__, __LINE__ );
+	ret = snd_soc_codec_reg_show( registered_codec, buf, count, pos );
+
+	return ret;
+}
+#endif
 
 static int get_codec_version(struct msm8x16_wcd_priv *msm8x16_wcd)
 {
@@ -1262,7 +1303,9 @@ err:
 
 static int msm8x16_wcd_volatile(struct snd_soc_codec *codec, unsigned int reg)
 {
+#ifndef CONFIG_KYOCERA_MSND
 	dev_dbg(codec->dev, "%s: reg 0x%x\n", __func__, reg);
+#endif
 
 	return msm8x16_wcd_reg_readonly[reg];
 }
@@ -1278,8 +1321,10 @@ static int msm8x16_wcd_write(struct snd_soc_codec *codec, unsigned int reg,
 	int ret;
 	struct msm8x16_wcd_priv *msm8x16_wcd = snd_soc_codec_get_drvdata(codec);
 
+#ifndef CONFIG_KYOCERA_MSND
 	dev_dbg(codec->dev, "%s: Write from reg 0x%x val 0x%x\n",
 					__func__, reg, value);
+#endif
 	if (reg == SND_SOC_NOPM)
 		return 0;
 
@@ -1333,8 +1378,10 @@ static unsigned int msm8x16_wcd_read(struct snd_soc_codec *codec,
 	if ((reg == MSM8X16_WCD_A_DIGITAL_INT_EN_CLR) ||
 			(reg == MSM8X16_WCD_A_ANALOG_INT_EN_CLR))
 		val = 0;
+#ifndef CONFIG_KYOCERA_MSND
 	dev_dbg(codec->dev, "%s: Read from reg 0x%x val 0x%x\n",
 					__func__, reg, val);
+#endif
 	return val;
 }
 
@@ -1418,7 +1465,11 @@ static void msm8x16_wcd_boost_on(struct snd_soc_codec *codec)
 		0x03, 0x03);
 	snd_soc_update_bits(codec,
 		MSM8X16_WCD_A_ANALOG_SPKR_OCP_CTL,
+#ifdef CONFIG_KYOCERA_MSND
+		0xE1, 0xA1);
+#else
 		0xE1, 0xE1);
+#endif
 	if (get_codec_version(msm8x16_wcd) < CAJON_2_0) {
 		snd_soc_update_bits(codec,
 			MSM8X16_WCD_A_DIGITAL_CDC_DIG_CLK_CTL,
@@ -2020,6 +2071,33 @@ static int msm8x16_wcd_pa_gain_get(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+#ifdef CONFIG_KYOCERA_MSND
+static int msm8x16_wcd_hp_gain_get(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	u8 hp_gain;
+	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
+
+	hp_gain = snd_soc_read(codec, MSM8X16_WCD_A_ANALOG_RX_EAR_CTL);
+
+	hp_gain = (hp_gain >> 5) & 0x1;
+
+	if (hp_gain == 0x00) {
+		ucontrol->value.integer.value[0] = 0;
+	} else if (hp_gain == 0x01) {
+		ucontrol->value.integer.value[0] = 1;
+	} else  {
+		dev_err(codec->dev, "%s: ERROR: Unsupported HP Gain = 0x%x\n",
+			__func__, hp_gain);
+		return -EINVAL;
+	}
+
+	ucontrol->value.integer.value[0] = hp_gain;
+	dev_dbg(codec->dev, "%s: hp_gain = 0x%x\n", __func__, hp_gain);
+	return 0;
+}
+#endif
+
 static int msm8x16_wcd_loopback_mode_get(struct snd_kcontrol *kcontrol,
 				struct snd_ctl_elem_value *ucontrol)
 {
@@ -2081,6 +2159,33 @@ static int msm8x16_wcd_pa_gain_put(struct snd_kcontrol *kcontrol,
 			    0x20, ear_pa_gain);
 	return 0;
 }
+
+#ifdef CONFIG_KYOCERA_MSND
+static int msm8x16_wcd_hp_gain_put(struct snd_kcontrol *kcontrol,
+				struct snd_ctl_elem_value *ucontrol)
+{
+	u8 hp_gain;
+	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
+
+	dev_dbg(codec->dev, "%s: ucontrol->value.integer.value[0] = %ld\n",
+		__func__, ucontrol->value.integer.value[0]);
+
+	switch (ucontrol->value.integer.value[0]) {
+	case 0:
+		hp_gain = 0x00;
+		break;
+	case 1:
+		hp_gain = 0x20;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	snd_soc_update_bits(codec, MSM8X16_WCD_A_ANALOG_RX_EAR_CTL,
+			    0x20, hp_gain);
+	return 0;
+}
+#endif
 
 static int msm8x16_wcd_hph_mode_get(struct snd_kcontrol *kcontrol,
 				struct snd_ctl_elem_value *ucontrol)
@@ -2536,6 +2641,14 @@ static const struct soc_enum msm8x16_wcd_ear_pa_gain_enum[] = {
 		SOC_ENUM_SINGLE_EXT(2, msm8x16_wcd_ear_pa_gain_text),
 };
 
+#ifdef CONFIG_KYOCERA_MSND
+static const char * const msm8x16_wcd_hp_gain_text[] = {
+		"POS_M4P5_DB", "POS_0_DB"};
+static const struct soc_enum msm8x16_wcd_hp_gain_enum[] = {
+		SOC_ENUM_SINGLE_EXT(2, msm8x16_wcd_hp_gain_text),
+};
+#endif
+
 static const char * const msm8x16_wcd_boost_option_ctrl_text[] = {
 		"BOOST_SWITCH", "BOOST_ALWAYS", "BYPASS_ALWAYS",
 		"BOOST_ON_FOREVER"};
@@ -2594,6 +2707,11 @@ static const struct snd_kcontrol_new msm8x16_wcd_snd_controls[] = {
 
 	SOC_ENUM_EXT("EAR PA Gain", msm8x16_wcd_ear_pa_gain_enum[0],
 		msm8x16_wcd_pa_gain_get, msm8x16_wcd_pa_gain_put),
+
+#ifdef CONFIG_KYOCERA_MSND
+	SOC_ENUM_EXT("HP Gain", msm8x16_wcd_hp_gain_enum[0],
+		msm8x16_wcd_hp_gain_get, msm8x16_wcd_hp_gain_put),
+#endif
 
 	SOC_ENUM_EXT("Speaker Boost", msm8x16_wcd_spk_boost_ctl_enum[0],
 		msm8x16_wcd_spk_boost_get, msm8x16_wcd_spk_boost_set),
@@ -3262,6 +3380,9 @@ static int msm8x16_wcd_codec_enable_spk_pa(struct snd_soc_dapm_widget *w,
 		if (get_codec_version(msm8x16_wcd) != TOMBAK_1_0)
 			snd_soc_update_bits(codec,
 				MSM8X16_WCD_A_ANALOG_RX_EAR_CTL, 0x01, 0x01);
+#ifdef CONFIG_SENSORS_SOUND_VIB_PREVENTION
+		sensor_ext_sound_vib_prevention_switch(SOUND_PREVENTION_ON);
+#endif
 		break;
 	case SND_SOC_DAPM_POST_PMU:
 		usleep_range(CODEC_DELAY_1_MS, CODEC_DELAY_1_1_MS);
@@ -3344,6 +3465,9 @@ static int msm8x16_wcd_codec_enable_spk_pa(struct snd_soc_dapm_widget *w,
 			MSM8X16_WCD_A_DIGITAL_CDC_ANA_CLK_CTL, 0x10, 0x00);
 		if (get_codec_version(msm8x16_wcd) >= CAJON_2_0)
 			msm8x16_wcd_boost_mode_sequence(codec, SPK_PMD);
+#ifdef CONFIG_SENSORS_SOUND_VIB_PREVENTION
+		sensor_ext_sound_vib_prevention_switch(SOUND_PREVENTION_OFF);
+#endif
 		break;
 	}
 	return 0;
@@ -5389,7 +5513,11 @@ static const struct msm8x16_wcd_reg_mask_val cajon2p0_wcd_reg_defaults[] = {
 	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_SPKR_ANA_BIAS_SET, 0x41),
 	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_SPKR_DRV_CTL, 0x69),
 	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_SPKR_DRV_DBG, 0x01),
+#ifdef CONFIG_KYOCERA_MSND
+	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_SPKR_OCP_CTL, 0xA1),
+#else
 	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_SPKR_OCP_CTL, 0xE1),
+#endif
 	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_SPKR_DAC_CTL, 0x03),
 	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_RX_EAR_STATUS, 0x10),
 	MSM8X16_WCD_REG_VAL(MSM8X16_WCD_A_ANALOG_BYPASS_MODE, 0x18),
@@ -5616,8 +5744,13 @@ static int msm8x16_wcd_device_up(struct snd_soc_codec *codec)
 	msm8x16_wcd_configure_cap(codec, false, false);
 	wcd_mbhc_stop(&msm8x16_wcd_priv->mbhc);
 	wcd_mbhc_deinit(&msm8x16_wcd_priv->mbhc);
+#ifdef CONFIG_KYOCERA_MSND
+	ret = wcd_mbhc_init(&msm8x16_wcd_priv->mbhc, codec, &mbhc_cb, &intr_ids,
+			wcd_mbhc_registers, false);
+#else
 	ret = wcd_mbhc_init(&msm8x16_wcd_priv->mbhc, codec, &mbhc_cb, &intr_ids,
 			wcd_mbhc_registers, true);
+#endif
 	if (ret)
 		dev_err(codec->dev, "%s: mbhc initialization failed\n",
 			__func__);
@@ -5875,8 +6008,13 @@ static int msm8x16_wcd_codec_probe(struct snd_soc_codec *codec)
 		return ret;
 	}
 
+#ifdef CONFIG_KYOCERA_MSND
+	wcd_mbhc_init(&msm8x16_wcd_priv->mbhc, codec, &mbhc_cb, &intr_ids,
+		      wcd_mbhc_registers, false);
+#else
 	wcd_mbhc_init(&msm8x16_wcd_priv->mbhc, codec, &mbhc_cb, &intr_ids,
 		      wcd_mbhc_registers, true);
+#endif
 
 	msm8x16_wcd_priv->mclk_enabled = false;
 	msm8x16_wcd_priv->clock_active = false;

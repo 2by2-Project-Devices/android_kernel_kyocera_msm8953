@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ */
 /* Copyright (c) 2014-2015, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -25,6 +29,13 @@
 /* z value defined in Ohms */
 #define WCD_MONO_HS_MIN_THR	2
 #define WCD_MBHC_STRINGIFY(s)  __stringify(s)
+
+#ifdef CONFIG_KYOCERA_MSND_PTT
+#define PTT_SW_LEVEL_PUSH 0
+#define PTT_SW_POLLING_ONE_TIME 25
+#define PTT_SW_POLLING_PUSH_CNT 5
+#define PTT_SW_POLLING_RELEASE_CNT 2
+#endif
 
 enum {
 	WCD_MBHC_ELEC_HS_INS,
@@ -246,6 +257,14 @@ struct wcd_mbhc_config {
 	bool read_fw_bin;
 	void *calibration;
 	bool detect_extn_cable;
+#ifdef CONFIG_KYOCERA_MSND_PTT
+	unsigned int gpio_irq_ptt;
+	int gpio_level_push_ptt;
+	int ptt_irq_state;
+	int ptt_poll_state;
+	int ptt_poll_cnt;
+	bool ptt_req_flag;
+#endif
 	bool mono_stero_detection;
 	bool (*swap_gnd_mic)(struct snd_soc_codec *codec);
 	bool hs_ext_micbias;
@@ -397,6 +416,10 @@ struct wcd_mbhc {
 	struct delayed_work mbhc_firmware_dwork;
 	const struct firmware *mbhc_fw;
 	struct firmware_cal *mbhc_cal;
+
+#ifdef CONFIG_KYOCERA_MSND_PTT
+	struct delayed_work mbhc_ptt_sw_dwork;
+#endif
 
 	/* track PA/DAC state to sync with userspace */
 	unsigned long hph_pa_dac_state;

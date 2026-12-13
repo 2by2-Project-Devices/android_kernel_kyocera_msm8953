@@ -1,3 +1,7 @@
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2016 KYOCERA Corporation
+#
+
 menuconfig SOUND
 	tristate "Sound card support"
 	depends on HAS_IOMEM
@@ -132,3 +136,18 @@ config AC97_BUS
 	  sound subsystem and other function drivers completely unrelated to
 	  sound although they're sharing the AC97 bus. Concerned drivers
 	  should "select" this.
+
+if MACH_KYOCERA_KYT32
+
+config KYOCERA_MSND
+	bool "Kyocera audio extensions"
+
+config KYOCERA_MSND_PTT
+	bool "Kyocera push-to-talk"
+	depends on KYOCERA_MSND
+
+config KYOCERA_MSND_SMART_SONIC
+	bool "Kyocera Smart Sonic"
+	depends on KYOCERA_MSND
+
+endif # MACH_KYOCERA_KYT32
