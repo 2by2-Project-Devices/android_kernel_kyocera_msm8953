@@ -9,6 +9,12 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/module.h>
 #include <linux/init.h>
@@ -97,7 +103,11 @@
 #define FLASH_RAMP_DN_DELAY_US_MIN				2160
 #define	FLASH_RAMP_DN_DELAY_US_MAX				2161
 #define FLASH_BOOST_REGULATOR_PROBE_DELAY_MS			2000
-#define	FLASH_TORCH_MAX_LEVEL					0x0F
+#ifdef CONFIG_KC_TORCH_MAX_LEVEL
+#define FLASH_TORCH_MAX_LEVEL	CONFIG_KC_TORCH_MAX_LEVEL
+#else
+#define FLASH_TORCH_MAX_LEVEL	0x0F
+#endif
 #define	FLASH_MAX_LEVEL						0x4F
 #define	FLASH_LED_FLASH_HW_VREG_OK				0x40
 #define	FLASH_LED_FLASH_SW_VREG_OK				0x80
@@ -250,6 +260,7 @@ struct qpnp_flash_led {
 	struct qpnp_vadc_chip		*vadc_dev;
 	struct mutex			flash_led_lock;
 	struct dentry			*dbgfs_root;
+	struct led_classdev		mobilelight_cdev;
 	int				num_leds;
 	u16				base;
 	u16				current_addr;
@@ -262,6 +273,8 @@ struct qpnp_flash_led {
 	bool				dbg_feature_en;
 	bool				open_fault;
 };
+
+static int mobilelight_status = 0;
 
 static u8 qpnp_flash_led_ctrl_dbg_regs[] = {
 	0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48,
@@ -576,6 +589,25 @@ static const struct file_operations flash_led_dfs_dbg_feature_fops = {
 	.release	= flash_led_dfs_close,
 	.write		= flash_led_dfs_dbg_enable,
 };
+
+static int
+qpnp_led_masked_read(struct spmi_device *spmi_dev, u16 addr, u8 mask, u8 *val)
+{
+	int rc;
+	u8 reg;
+
+	rc = spmi_ext_register_readl(spmi_dev->ctrl, spmi_dev->sid,
+					addr, &reg, 1);
+	if (rc)
+		dev_err(&spmi_dev->dev,
+			"Unable to read from addr=%x, rc(%d)\n", addr, rc);
+
+	*val = reg & mask;
+
+	dev_dbg(&spmi_dev->dev, "Read 0x%02X to addr 0x%02X\n", *val, addr);
+
+	return rc;
+}
 
 static int
 qpnp_led_masked_write(struct spmi_device *spmi_dev, u16 addr, u8 mask, u8 val)
@@ -1296,6 +1328,86 @@ out:
 	return rc;
 }
 
+static int qpnp_mobilelighe_off(struct qpnp_flash_led *led)
+{
+	int rc;
+	u8 val;
+
+	rc = qpnp_led_masked_read(led->spmi_dev,
+		FLASH_LED_STROBE_CTRL(led->base),
+		FLASH_STROBE_MASK, &val);
+	if (rc) {
+		dev_err(&led->spmi_dev->dev,
+			"Secure reg read failed\n");
+		return -EINVAL;
+	}
+
+	if (val) {
+		rc = qpnp_led_masked_write(led->spmi_dev,
+			FLASH_LED_STROBE_CTRL(led->base),
+			FLASH_STROBE_MASK,
+			0);
+		if (rc) {
+			dev_err(&led->spmi_dev->dev,
+				"Strobe reg write failed\n");
+			return -EINVAL;
+		}
+		usleep_range(FLASH_RAMP_DN_DELAY_US_MIN, FLASH_RAMP_DN_DELAY_US_MAX);
+
+		rc = qpnp_led_masked_write(led->spmi_dev,
+				FLASH_HDRM_SNS_ENABLE_CTRL0(led->base),
+				FLASH_LED_HDRM_SNS_ENABLE_MASK,
+				FLASH_LED_HDRM_SNS_DISABLE);
+		if (rc) {
+			dev_err(&led->spmi_dev->dev,
+				"Headroom sense disable failed\n");
+			return -EINVAL;
+		}
+
+		rc = qpnp_led_masked_write(led->spmi_dev,
+				FLASH_HDRM_SNS_ENABLE_CTRL1(led->base),
+				FLASH_LED_HDRM_SNS_ENABLE_MASK,
+				FLASH_LED_HDRM_SNS_DISABLE);
+		if (rc) {
+			dev_err(&led->spmi_dev->dev,
+				"Headroom sense disable failed\n");
+			return -EINVAL;
+		}
+
+		rc = qpnp_led_masked_write(led->spmi_dev,
+			FLASH_LED_UNLOCK_SECURE(led->base),
+			FLASH_SECURE_MASK, FLASH_UNLOCK_SECURE);
+		if (rc) {
+			dev_err(&led->spmi_dev->dev,
+				"Secure reg write failed\n");
+			return -EINVAL;
+		}
+
+		rc = qpnp_led_masked_write(led->spmi_dev,
+			FLASH_TORCH(led->base),
+			FLASH_TORCH_MASK, FLASH_LED_TORCH_DISABLE);
+		if (rc) {
+			dev_err(&led->spmi_dev->dev,
+				"Torch reg write failed\n");
+			return -EINVAL;
+		}
+
+		rc = qpnp_led_masked_write(led->spmi_dev,
+				FLASH_MODULE_ENABLE_CTRL(led->base),
+				FLASH_MODULE_ENABLE_MASK,
+				FLASH_LED_MODULE_CTRL_DEFAULT);
+		if (rc) {
+			dev_err(&led->spmi_dev->dev,
+					"Module disable failed\n");
+			return -EINVAL;
+		}
+
+		usleep_range(5000, 5000);
+	}
+
+	return 0;
+}
+
 static void qpnp_flash_led_work(struct work_struct *work)
 {
 	struct flash_node_data *flash_node = container_of(work,
@@ -1315,8 +1427,13 @@ static void qpnp_flash_led_work(struct work_struct *work)
 	mutex_lock(&flash_node->cdev.led_access);
 
 	brightness = flash_node->cdev.brightness;
-	if (!brightness)
+	if (!brightness) {
+		if( mobilelight_status ){
+			pr_err("%s: discard turn off status=%d\n", __func__, mobilelight_status);
+			goto unlock_mutex;
+		}
 		goto turn_off;
+	}
 
 	if (led->open_fault) {
 		if (flash_node->type == FLASH) {
@@ -1401,6 +1518,8 @@ static void qpnp_flash_led_work(struct work_struct *work)
 	}
 
 	if (flash_node->type == TORCH) {
+		qpnp_mobilelighe_off(led);
+
 		rc = qpnp_led_masked_write(led->spmi_dev,
 			FLASH_LED_UNLOCK_SECURE(led->base),
 			FLASH_SECURE_MASK, FLASH_UNLOCK_SECURE);
@@ -1884,6 +2003,40 @@ error_enable_gpio:
 	flash_node->flash_on = false;
 	mutex_unlock(&flash_node->cdev.led_access);
 	mutex_unlock(&led->flash_led_lock);
+
+	return;
+}
+
+static void qpnp_flash_led_trigger_torch(struct qpnp_flash_led *led, enum led_brightness value)
+{
+	struct flash_node_data *flash_node;
+	int i;
+
+	mobilelight_status = value;
+
+	for (i = 0; i < led->num_leds; i++) {
+		flash_node = &led->flash_node[i];
+		if (flash_node->type == TORCH)
+			led_trigger_event(flash_node->cdev.trigger, value);
+	}
+}
+
+static void qpnp_flash_led_mobilelight_brightness_set(struct led_classdev *led_cdev,
+						enum led_brightness value)
+{
+	const int32_t g_flash_current[5+1]={0,12,24,37,49,62};
+	struct qpnp_flash_led *led = container_of(led_cdev, struct qpnp_flash_led, mobilelight_cdev);
+
+	pr_debug("%s:Enter value:%d\n", __func__, value);
+
+	if( value > 5 ){
+		value = 5;
+	}
+	if( value <= 5 ) {
+		qpnp_flash_led_trigger_torch(led, g_flash_current[value]);
+	}
+
+	pr_debug("%s:Exit\n", __func__);
 
 	return;
 }
@@ -2712,6 +2865,20 @@ static int qpnp_flash_led_probe(struct spmi_device *spmi)
 	if (!file) {
 		pr_err("error creating 'strobe' entry\n");
 		goto error_led_debugfs;
+	}
+
+	rc = of_property_read_string(node, "kc,mobilelight-name",
+					&led->mobilelight_cdev.name);
+	if (!rc) {
+		led->mobilelight_cdev.max_brightness = 5;
+		led->mobilelight_cdev.brightness_set = qpnp_flash_led_mobilelight_brightness_set;
+
+		rc = led_classdev_register(&spmi->dev,
+						&led->mobilelight_cdev);
+		if (rc) {
+			dev_err(&spmi->dev, "Unable to register mobilelight\n");
+			goto error_led_debugfs;
+		}
 	}
 
 	dev_set_drvdata(&spmi->dev, led);

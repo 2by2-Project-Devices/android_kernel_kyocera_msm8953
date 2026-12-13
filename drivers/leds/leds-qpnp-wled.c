@@ -1,3 +1,8 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
 /* Copyright (c) 2014-2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -9,6 +14,7 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+#define pr_fmt(fmt)	"WLED: %s: " fmt, __func__
 
 #include <linux/module.h>
 #include <linux/init.h>
@@ -22,6 +28,34 @@
 #include <linux/err.h>
 #include <linux/delay.h>
 #include <linux/leds-qpnp-wled.h>
+#include <linux/kc_led.h>
+
+#ifdef CONFIG_LEDS_OEM
+#include "oem_wled.h"
+#endif
+
+// debug
+//#define LED_DEBUG
+
+#ifdef LED_DEBUG
+#define LED_V_LOG(msg, ...)	\
+	pr_notice("[LEDDRV][%s][V](%d): " msg "\n", __func__, __LINE__, ## __VA_ARGS__)
+#define LED_D_LOG(msg, ...)	\
+	pr_notice("[LEDDRV][%s][D](%d): " msg "\n", __func__, __LINE__, ## __VA_ARGS__)
+#else
+#define LED_V_LOG(msg, ...)
+#define LED_D_LOG(msg, ...)	\
+	pr_debug ("[LEDDRV][%s][D](%d): " msg "\n", __func__, __LINE__, ## __VA_ARGS__)
+#endif
+
+#define LED_E_LOG(msg, ...)	\
+	pr_err   ("[LEDDRV][%s][E](%d): " msg "\n", __func__, __LINE__, ## __VA_ARGS__)
+#define LED_N_LOG(msg, ...)	\
+	pr_notice("[LEDDRV][%s][N](%d): " msg "\n", __func__, __LINE__, ## __VA_ARGS__)
+
+//#define DISABLE_DISP_DETECT
+
+#define BACKLIGHT_INFO "backlightinfo"
 
 #define QPNP_IRQ_FLAGS	(IRQF_TRIGGER_RISING | \
 			IRQF_TRIGGER_FALLING | \
@@ -200,6 +234,8 @@
 #define QPNP_WLED_AVDD_MAX_TRIM_VALUE		0xF
 #define QPNP_WLED_AVDD_SET_BIT			BIT(4)
 
+#define QPNP_WLED_MODULE_EN_VALUE	0x80
+
 /* output feedback mode */
 enum qpnp_wled_fdbk_op {
 	QPNP_WLED_FDBK_AUTO,
@@ -322,6 +358,16 @@ struct qpnp_wled {
 	bool en_ext_pfet_sc_pro;
 	bool prev_state;
 };
+
+#ifdef CONFIG_LEDS_OEM
+static unsigned int *g_wled_brightness = NULL;
+#endif
+
+static struct qpnp_wled *g_wled = NULL;
+
+/* Local Function */
+static bool light_led_disp_enabled(void);
+static bool light_lcd_power_enabled(void);
 
 /* helper to read a pmic register */
 static int qpnp_wled_read_reg(struct qpnp_wled *wled, u8 *data, u16 addr)
@@ -448,6 +494,8 @@ static int qpnp_wled_module_en(struct qpnp_wled *wled,
 	int rc;
 	u8 reg;
 
+	pr_info("B state = %d \n",state);
+
 	/* disable OVP fault interrupt */
 	if (state) {
 		reg = QPNP_WLED_INT_EN_SET_OVP_EN;
@@ -478,6 +526,7 @@ static int qpnp_wled_module_en(struct qpnp_wled *wled,
 			return rc;
 	}
 
+	pr_info("E state = %d \n",state);
 	return 0;
 }
 
@@ -798,16 +847,26 @@ static void qpnp_wled_work(struct work_struct *work)
 	struct qpnp_wled *wled;
 	int level, rc;
 
+	if (!light_led_disp_enabled()) {
+		LED_N_LOG("discard light_led_disp_enabled()");
+		return;
+	}
+
 	wled = container_of(work, struct qpnp_wled, work);
 	mutex_lock(&wled->cdev.led_access);
 
 	level = wled->cdev.brightness;
 
 	if (level) {
-		rc = qpnp_wled_set_level(wled, level);
-		if (rc) {
-			dev_err(&wled->spmi->dev, "wled set level failed\n");
+		if( !light_lcd_power_enabled() ){
+			LED_E_LOG("discard light_lcd_power_enabled()");
 			goto unlock_mutex;
+		} else {
+			rc = qpnp_wled_set_level(wled, level);
+			if (rc) {
+				dev_err(&wled->spmi->dev, "wled set level failed\n");
+				goto unlock_mutex;
+			}
 		}
 	}
 
@@ -819,6 +878,7 @@ static void qpnp_wled_work(struct work_struct *work)
 						level ? "en" : "dis");
 			goto unlock_mutex;
 		}
+		usleep_range(100, 101);
 	}
 
 	wled->prev_state = !!level;
@@ -849,6 +909,18 @@ static void qpnp_wled_set(struct led_classdev *led_cdev,
 	else if (level > wled->cdev.max_brightness)
 		level = wled->cdev.max_brightness;
 
+#ifdef CONFIG_LEDS_OEM
+	if (g_wled_brightness) {
+		if (level > LED_FULL) {
+			pr_err("level(%d) is invalid value. set to %d\n", level, LED_FULL);
+			level = LED_FULL;
+		}
+		pr_debug("convert level %d to %d\n", level, g_wled_brightness[level]);
+		level = g_wled_brightness[level];
+	} else {
+		pr_err("brightness table is not set. not convert level:%d\n", level);
+	}
+#endif
 	wled->cdev.brightness = level;
 	schedule_work(&wled->work);
 }
@@ -1518,7 +1590,7 @@ static int qpnp_wled_parse_dt(struct qpnp_wled *wled)
 	int rc, i;
 	u8 *strings;
 
-	wled->cdev.name = "wled";
+	wled->cdev.name = BACKLIGHT_INFO;
 	rc = of_property_read_string(spmi->dev.of_node,
 			"linux,name", &wled->cdev.name);
 	if (rc && (rc != -EINVAL)) {
@@ -1765,6 +1837,7 @@ static int qpnp_wled_probe(struct spmi_device *spmi)
 	struct qpnp_wled *wled;
 	struct resource *wled_resource;
 	int rc, i;
+	u8 reg = 0;
 
 	wled = devm_kzalloc(&spmi->dev, sizeof(*wled), GFP_KERNEL);
 	if (!wled)
@@ -1811,7 +1884,30 @@ static int qpnp_wled_probe(struct spmi_device *spmi)
 	wled->cdev.brightness_set = qpnp_wled_set;
 	wled->cdev.brightness_get = qpnp_wled_get;
 
+#ifndef CONFIG_LEDS_OEM
 	wled->cdev.max_brightness = WLED_MAX_LEVEL_4095;
+#else
+	wled->cdev.max_brightness = LED_FULL;
+
+	g_wled_brightness = wled_brightness_panel0;
+
+	wled->cdev.usr_brightness_req = 102;
+
+	rc = qpnp_wled_read_reg(wled, &reg,
+		QPNP_WLED_MODULE_EN_REG(wled->ctrl_base));
+	if (rc < 0){
+		pr_err("fail to read QPNP_WLED_MODULE_EN_REG state \n");
+	}else{
+		reg &= QPNP_WLED_MODULE_EN_VALUE;
+		if(reg){
+			wled->prev_state = 1;
+			printk("wled->prev_state = %d ",wled->prev_state);
+		}
+	}
+
+	pr_info("brightness:%d max_brightness:%d usr_brightness_req:%d\n",
+		wled->cdev.brightness, wled->cdev.max_brightness, wled->cdev.usr_brightness_req);
+#endif
 
 	rc = led_classdev_register(&spmi->dev, &wled->cdev);
 	if (rc) {
@@ -1827,6 +1923,8 @@ static int qpnp_wled_probe(struct spmi_device *spmi)
 			goto sysfs_fail;
 		}
 	}
+
+	g_wled = wled;
 
 	return 0;
 
@@ -1844,6 +1942,8 @@ static int qpnp_wled_remove(struct spmi_device *spmi)
 {
 	struct qpnp_wled *wled = dev_get_drvdata(&spmi->dev);
 	int i;
+
+	g_wled = NULL;
 
 	for (i = 0; i < ARRAY_SIZE(qpnp_wled_attrs); i++)
 		sysfs_remove_file(&wled->cdev.dev->kobj,
@@ -1880,6 +1980,139 @@ static void __exit qpnp_wled_exit(void)
 	spmi_driver_unregister(&qpnp_wled_driver);
 }
 module_exit(qpnp_wled_exit);
+
+int32_t light_led_disp_set_panel(e_light_main_wled_disp disp_status, e_light_lcd_panel panel_class)
+{
+	LED_V_LOG("[IN] panel_class=0x%x", panel_class);
+	switch( panel_class ){
+	case LIGHT_LCD_PANEL0:
+		LED_V_LOG("panel class = LIGHT_LCD_PANEL0");
+		break;
+	default:
+		LED_E_LOG("unknown panel class");
+		break;
+	}
+
+	return light_led_disp_set(disp_status);
+}
+EXPORT_SYMBOL(light_led_disp_set_panel);
+
+#ifndef DISABLE_DISP_DETECT
+
+static void light_led_schedule_wled_work(void)
+{
+	if (g_wled) {
+		if (g_wled->cdev.brightness) {
+			schedule_work(&g_wled->work);
+		}
+	}
+}
+
+static atomic_t g_display_detect = ATOMIC_INIT(0);
+
+static bool light_led_disp_enabled(void)
+{
+	return (atomic_read(&g_display_detect) == 1) ? true : false;
+}
+
+int32_t light_led_disp_set(e_light_main_wled_disp disp_status)
+{
+	int32_t ret = 0;
+
+	LED_V_LOG("[IN] disp_status=[0x%x]", (uint32_t)disp_status);
+
+	if ((atomic_read(&g_display_detect)) != 0) {
+		LED_V_LOG("already determined.");
+		return ret;
+	}
+
+	switch(disp_status) {
+	case LIGHT_MAIN_WLED_LCD_EN:
+		LED_N_LOG("LIGHT_MAIN_WLED_LCD_EN");
+		atomic_set(&g_display_detect,1);
+		light_led_schedule_wled_work();
+		break;
+	case LIGHT_MAIN_WLED_LCD_DIS:
+		LED_N_LOG("LIGHT_MAIN_WLED_LCD_DIS");
+		atomic_set(&g_display_detect,-1);
+		break;
+	default:
+		break;
+	}
+
+	LED_V_LOG("[OUT] ret=%d", ret);
+	return ret;
+}
+EXPORT_SYMBOL(light_led_disp_set);
+
+#else  /* DISABLE_DISP_DETECT */
+
+static bool light_led_disp_enabled(void)
+{
+	return true;
+}
+
+int32_t light_led_disp_set(e_light_main_wled_disp disp_status)
+{
+	LED_N_LOG("DISABLE_DISP_DETECT");
+	return 0;
+}
+EXPORT_SYMBOL(light_led_disp_set);
+
+#endif  /* DISABLE_DISP_DETECT */
+
+#ifdef CONFIG_KC_WLED_LCD_POWER
+
+static atomic_t g_detect_lcd_pwren = ATOMIC_INIT(0);
+
+static bool light_lcd_power_enabled(void)
+{
+	return (atomic_read(&g_detect_lcd_pwren) == 1) ? true : false;
+}
+
+int32_t light_led_disp_power_set(e_light_main_wled_disp disp_status)
+{
+	int32_t ret = 0;
+
+	LED_V_LOG("[IN] disp_status=[0x%x]", (uint32_t)disp_status);
+
+	switch(disp_status) {
+	case LIGHT_MAIN_WLED_LCD_PWREN:
+		LED_N_LOG("LIGHT_MAIN_WLED_LCD_PWREN");
+		atomic_set(&g_detect_lcd_pwren,1);
+		if (light_led_disp_enabled()) {
+			light_led_schedule_wled_work();
+		}
+		break;
+	case LIGHT_MAIN_WLED_LCD_PWRDIS:
+		LED_N_LOG("LIGHT_MAIN_WLED_LCD_PWRDIS");
+		atomic_set(&g_detect_lcd_pwren,-1);
+		break;
+	default:
+		break;
+	}
+
+	LED_V_LOG("[OUT] ret=%d", ret);
+	return ret;
+}
+EXPORT_SYMBOL(light_led_disp_power_set);
+
+#else /*  CONFIG_KC_WLED_LCD_POWER */
+
+static bool light_lcd_power_enabled(void)
+{
+	return true;
+}
+
+int32_t light_led_disp_power_set(e_light_main_wled_disp disp_status)
+{
+	LED_N_LOG("invalid CONFIG_KC_WLED_LCD_POWER disp_status=0x%x",  (uint32_t)disp_status);
+	return 0;
+}
+EXPORT_SYMBOL(light_led_disp_power_set);
+
+#endif /*  CONFIG_KC_WLED_LCD_POWER */
+
 
 MODULE_DESCRIPTION("QPNP WLED driver");
 MODULE_LICENSE("GPL v2");

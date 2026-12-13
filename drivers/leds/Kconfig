@@ -1,3 +1,7 @@
+#
+# This software is contributed or developed by KYOCERA Corporation.
+# (C) 2016 KYOCERA Corporation
+#
 config LEDS_GPIO_REGISTER
 	bool
 	help
@@ -558,6 +562,28 @@ config LEDS_AW2013
 	help
 	  This option enables support for the AW2013 RGB LED connected
 	  through I2C. Say Y to enable support for the AW2013 LED.
+
+config KC_WLED_LCD_POWER
+	bool "Ignore backlight requests while the LCD is off"
+	depends on MACH_KYOCERA_KYT32 && LEDS_QPNP_WLED
+
+config LEDS_MSM_MDM
+	tristate "modem LED control support"
+	depends on LEDS_CLASS
+	help
+	  Say Y to enable modem LED control.
+
+config LEDS_TRICOLOR
+	tristate "tricolor LED control support"
+	depends on LEDS_CLASS
+	help
+	  Say Y to enable tricolor LED control.
+
+config LEDS_OEM
+	tristate "Support for OEM LEDs"
+	depends on LEDS_CLASS
+	help
+	  This driver supports the leds functionality of OEM.
 
 comment "LED Triggers"
 source "drivers/leds/trigger/Kconfig"
