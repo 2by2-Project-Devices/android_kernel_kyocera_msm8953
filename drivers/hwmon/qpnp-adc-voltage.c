@@ -1,3 +1,8 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
 /* Copyright (c) 2012-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -222,6 +227,9 @@ static struct qpnp_vadc_scale_fn vadc_scale_fn[] = {
 	[SCALE_QRD_SKUC_BATT_THERM] = {qpnp_adc_scale_qrd_skuc_batt_therm},
 	[SCALE_QRD_SKUE_BATT_THERM] = {qpnp_adc_scale_qrd_skue_batt_therm},
 	[SCALE_PMI_CHG_TEMP] = {qpnp_adc_scale_pmi_chg_temp},
+#ifdef CONFIG_OEM_HKADC
+	[SCALE_THERM_OEM_NONPULL] = {oem_adc_scale_therm_nonpull},
+#endif
 };
 
 static struct qpnp_vadc_rscale_fn adc_vadc_rscale_fn[] = {
@@ -327,7 +335,11 @@ static int32_t qpnp_vadc_enable(struct qpnp_vadc_chip *vadc, bool state)
 
 	data = QPNP_VADC_EN;
 	if (state) {
+#ifndef CONFIG_OEM_HKADC
 		if (vadc->adc->hkadc_ldo && vadc->adc->hkadc_ldo_ok) {
+#else
+		if (vadc->adc->hkadc_ldo || vadc->adc->hkadc_ldo_ok) {
+#endif
 			rc = qpnp_adc_enable_voltage(vadc->adc);
 			if (rc) {
 				pr_err("failed enabling VADC LDO\n");
@@ -348,7 +360,11 @@ static int32_t qpnp_vadc_enable(struct qpnp_vadc_chip *vadc, bool state)
 			return rc;
 		}
 
+#ifndef CONFIG_OEM_HKADC
 		if (vadc->adc->hkadc_ldo && vadc->adc->hkadc_ldo_ok)
+#else
+		if (vadc->adc->hkadc_ldo || vadc->adc->hkadc_ldo_ok)
+#endif
 			qpnp_adc_disable_voltage(vadc->adc);
 	}
 

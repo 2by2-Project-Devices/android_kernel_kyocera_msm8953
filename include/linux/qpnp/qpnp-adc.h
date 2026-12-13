@@ -1,4 +1,8 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ */
+/*
  * Copyright (c) 2012-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -403,6 +407,9 @@ enum qpnp_adc_scale_fn_type {
 	SCALE_QRD_SKUC_BATT_THERM,
 	SCALE_QRD_SKUE_BATT_THERM,
 	SCALE_PMI_CHG_TEMP = 16,
+#ifdef CONFIG_OEM_HKADC
+	SCALE_THERM_OEM_NONPULL,
+#endif
 	SCALE_NONE,
 };
 
@@ -1941,6 +1948,26 @@ void qpnp_adc_disable_voltage(struct qpnp_adc_drv *adc);
  */
 void qpnp_adc_free_voltage_resource(struct qpnp_adc_drv *adc);
 
+#ifdef CONFIG_OEM_HKADC
+/**
+ * oem_adc_scale_therm_nonpull() - Scales the pre-calibrated digital output
+ *		of an ADC to the ADC reference and compensates for the
+ *		gain and offset. Returns the temperature of the therm in degC.
+ *		It uses a mapping table computed for a non pull-up.
+ * @chip:		Structure device for qpnp vadc
+ * @adc_code:	pre-calibrated digital ouput of the ADC.
+ * @adc_prop:	adc properties of the qpnp adc such as bit resolution,
+ *		reference voltage.
+ * @chan_prop:	Individual channel properties to compensate the i/p scaling,
+ *		slope and offset.
+ * @chan_rslt:	Physical result to be stored.
+ */
+int32_t oem_adc_scale_therm_nonpull(struct qpnp_vadc_chip *chip,
+			int32_t adc_code,
+			const struct qpnp_adc_properties *adc_prop,
+			const struct qpnp_vadc_chan_properties *chan_prop,
+			struct qpnp_vadc_result *chan_rslt);
+#endif /* CONFIG_OEM_HKADC */
 #else
 static inline int32_t qpnp_vadc_read(struct qpnp_vadc_chip *dev,
 				uint32_t channel,
@@ -2152,6 +2179,14 @@ static inline void qpnp_adc_disable_voltage(struct qpnp_adc_drv *adc)
 static inline void qpnp_adc_free_voltage_resource(struct qpnp_adc_drv *adc)
 { return; }
 
+#ifdef CONFIG_OEM_HKADC
+static inline int32_t oem_adc_scale_therm_nonpull(struct qpnp_vadc_chip *chip,
+			int32_t adc_code,
+			const struct qpnp_adc_properties *adc_prop,
+			const struct qpnp_vadc_chan_properties *chan_prop,
+			struct qpnp_vadc_result *chan_rslt)
+{ return -ENXIO; }
+#endif /* CONFIG_OEM_HKADC */
 #endif
 
 /* Public API */
