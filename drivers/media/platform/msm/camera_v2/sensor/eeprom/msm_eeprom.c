@@ -9,7 +9,10 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
-
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 #include <linux/module.h>
 #include <linux/of_gpio.h>
 #include <linux/delay.h>
@@ -25,6 +28,10 @@ DEFINE_MSM_MUTEX(msm_eeprom_mutex);
 #ifdef CONFIG_COMPAT
 static struct v4l2_file_operations msm_eeprom_v4l2_subdev_fops;
 #endif
+
+/* slave address */
+static int slave_addr = 0;
+module_param(slave_addr, int, S_IRUGO);
 
 /**
   * msm_get_read_mem_size - Get the total size for allocation
@@ -348,6 +355,8 @@ static int eeprom_parse_memory_map(struct msm_eeprom_ctrl_t *e_ctrl,
 		if (e_ctrl->i2c_client.cci_client) {
 			e_ctrl->i2c_client.cci_client->sid =
 				eeprom_map->slave_addr >> 1;
+			if (e_ctrl->subdev_id == CAMERA_0)
+				slave_addr = eeprom_map->slave_addr;
 		} else if (e_ctrl->i2c_client.client) {
 			e_ctrl->i2c_client.client->addr =
 				eeprom_map->slave_addr >> 1;

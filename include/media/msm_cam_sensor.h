@@ -1,3 +1,7 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 #ifndef __LINUX_MSM_CAM_SENSOR_H
 #define __LINUX_MSM_CAM_SENSOR_H
 
@@ -245,6 +249,12 @@ struct msm_flash_cfg_data_t32 {
 		compat_uptr_t flash_init_info;
 		compat_uptr_t settings;
 	} cfg;
+};
+
+struct msm_camera_i2c_read_config_array_t32 {
+    uint16_t reg_addr;
+    compat_uptr_t data;
+    uint16_t size;
 };
 
 #define VIDIOC_MSM_ACTUATOR_CFG32 \
