@@ -14,6 +14,12 @@
  * GNU General Public License for more details.
  *
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/module.h>
 #include <linux/mmc/host.h>
@@ -3909,7 +3915,7 @@ static void sdhci_msm_cmdq_init(struct sdhci_host *host,
 static void sdhci_msm_cmdq_init(struct sdhci_host *host,
 				struct platform_device *pdev)
 {
-
+	pr_notice("%s: %s: *SDHCI CMDQ DISABLE\n", mmc_hostname(host->mmc), dev_name(&pdev->dev));
 }
 #endif
 

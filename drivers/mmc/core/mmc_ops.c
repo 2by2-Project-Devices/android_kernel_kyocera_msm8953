@@ -8,6 +8,11 @@
  * the Free Software Foundation; either version 2 of the License, or (at
  * your option) any later version.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
 
 #include <linux/slab.h>
 #include <linux/export.h>
@@ -407,8 +412,17 @@ err:
 
 int mmc_send_ext_csd(struct mmc_card *card, u8 *ext_csd)
 {
-	return mmc_send_cxd_data(card, card->host, MMC_SEND_EXT_CSD,
+	int ret;
+	ret = mmc_send_cxd_data(card, card->host, MMC_SEND_EXT_CSD,
 			ext_csd, 512);
+	if(!ret) {
+		if(card->host->index == 0 && card->cid.manfid == 0x90) {
+			ext_csd[EXT_CSD_PART_SWITCH_TIME]  = 0x10;
+			ext_csd[216]                       = 0x0E;
+			ext_csd[EXT_CSD_GENERIC_CMD6_TIME] = 0x10;
+		}
+	}
+	return ret;
 }
 EXPORT_SYMBOL_GPL(mmc_send_ext_csd);
 

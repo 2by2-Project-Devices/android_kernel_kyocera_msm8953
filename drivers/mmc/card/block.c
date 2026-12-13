@@ -17,6 +17,14 @@
  * Author:  Andrew Christian
  *          28 May 2002
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
+
 #include <linux/moduleparam.h>
 #include <linux/module.h>
 #include <linux/init.h>
@@ -63,7 +71,11 @@ MODULE_ALIAS("mmc:block");
 #define INAND_CMD38_ARG_SECERASE 0x80
 #define INAND_CMD38_ARG_SECTRIM1 0x81
 #define INAND_CMD38_ARG_SECTRIM2 0x88
-#define MMC_BLK_TIMEOUT_MS  (30 * 1000)        /* 30 sec timeout */
+#ifdef CONFIG_KC_MMC_BLOCK_TIMEOUT_MS
+#define MMC_BLK_TIMEOUT_MS	CONFIG_KC_MMC_BLOCK_TIMEOUT_MS
+#else
+#define MMC_BLK_TIMEOUT_MS	30000
+#endif
 #define MMC_SANITIZE_REQ_TIMEOUT 240000
 #define MMC_EXTRACT_INDEX_FROM_ARG(x) ((x & 0x00FF0000) >> 16)
 #define MMC_CMDQ_STOP_TIMEOUT_MS 100
@@ -165,6 +177,12 @@ static inline int mmc_blk_part_switch(struct mmc_card *card,
 static int get_card_status(struct mmc_card *card, u32 *status, int retries);
 static int mmc_blk_cmdq_switch(struct mmc_card *card,
 			       struct mmc_blk_data *md, bool enable);
+static int send_stop(struct mmc_card *card, unsigned int timeout_ms,
+		     struct request *req, int *gen_err, u32 *stop_status);
+
+#ifdef CONFIG_MMC_KC_ECC_CHECK
+void detect_ecc_error(unsigned int err_addr, unsigned int device_status);
+#endif
 
 static inline void mmc_blk_clear_packed(struct mmc_queue_req *mqrq)
 {
@@ -1172,11 +1190,11 @@ static int get_card_status(struct mmc_card *card, u32 *status, int retries)
 }
 
 static int card_busy_detect(struct mmc_card *card, unsigned int timeout_ms,
-		bool hw_busy_detect, struct request *req, int *gen_err)
+		bool hw_busy_detect, struct request *req, int *gen_err, bool from_stop_cmd)
 {
 	unsigned long timeout = jiffies + msecs_to_jiffies(timeout_ms);
 	int err = 0;
-	u32 status;
+	u32 status, stop_status=0;
 
 	do {
 		err = get_card_status(card, &status, 5);
@@ -1190,6 +1208,15 @@ static int card_busy_detect(struct mmc_card *card, unsigned int timeout_ms,
 			pr_err("%s: %s: error sending status cmd, status %#x\n",
 				req->rq_disk->disk_name, __func__, status);
 			*gen_err = 1;
+		}
+
+		if ((R1_CURRENT_STATE(status) == R1_STATE_RCV) &&
+		  (status & R1_WP_VIOLATION) && !(from_stop_cmd)) {
+			pr_notice("%s: R1_WP_VIOLATION has occurred, eMMC current status (0x%x)\n",__func__, status);
+
+			err = send_stop(card, 0, req, gen_err, &stop_status);
+			if (err)
+				pr_err("%s: general error sending stop command\n",__func__);
 		}
 
 		/* We may rely on the host hw to handle busy detection.*/
@@ -1214,7 +1241,8 @@ static int card_busy_detect(struct mmc_card *card, unsigned int timeout_ms,
 		 * indication and the card state.
 		 */
 	} while (!(status & R1_READY_FOR_DATA) ||
-		 (R1_CURRENT_STATE(status) == R1_STATE_PRG));
+		    (R1_CURRENT_STATE(status) == R1_STATE_PRG) ||
+		    ((R1_CURRENT_STATE(status) == R1_STATE_RCV) && (status & R1_WP_VIOLATION)));
 
 	return err;
 }
@@ -1261,7 +1289,7 @@ static int send_stop(struct mmc_card *card, unsigned int timeout_ms,
 		*gen_err = 1;
 	}
 
-	return card_busy_detect(card, timeout_ms, use_r1b_resp, req, gen_err);
+	return card_busy_detect(card, timeout_ms, use_r1b_resp, req, gen_err, true);
 }
 
 #define ERR_NOMEDIUM	3
@@ -1861,6 +1889,31 @@ static int mmc_blk_err_check(struct mmc_card *card,
 		return MMC_BLK_ABORT;
 	}
 
+#ifdef CONFIG_MMC_KC_ECC_CHECK
+	if (!mmc_host_is_spi(card->host) && rq_data_dir(req) == READ) {
+		u32 status;
+		int err = get_card_status(card, &status, 0);
+
+		if (err) {
+			pr_err("%s: error %d reading card status\n",
+			       req->rq_disk->disk_name, err);
+		} else if (status & R1_CARD_ECC_FAILED) {
+			/* The ECC flag is separate from the R1 state field. */
+			if (R1_CURRENT_STATE(status) == R1_STATE_DATA ||
+			    R1_CURRENT_STATE(status) == R1_STATE_RCV) {
+				u32 stop_status;
+
+				err = send_stop(card, 0, req, &gen_err,
+						&stop_status);
+				if (err)
+					pr_err("%s: ECC stop failed: %d\n",
+					       req->rq_disk->disk_name, err);
+			}
+			detect_ecc_error(brq->cmd.arg, status);
+		}
+	}
+#endif
+
 	/*
 	 * Everything else is either success, or a data error of some
 	 * kind.  If it was a write, we may have transitioned to
@@ -1878,7 +1931,7 @@ static int mmc_blk_err_check(struct mmc_card *card,
 		}
 
 		err = card_busy_detect(card, MMC_BLK_TIMEOUT_MS, false, req,
-					&gen_err);
+					&gen_err, false);
 		if (err)
 			return MMC_BLK_CMD_ERR;
 	}
@@ -4370,7 +4423,7 @@ static int mmc_blk_probe(struct mmc_card *card)
 
 	string_get_size((u64)get_capacity(md->disk) << 9, STRING_UNITS_2,
 			cap_str, sizeof(cap_str));
-	pr_info("%s: %s %s %s %s\n",
+	pr_notice("%s: %s %s %s %s\n",
 		md->disk->disk_name, mmc_card_id(card), mmc_card_name(card),
 		cap_str, md->read_only ? "(ro)" : "");
 

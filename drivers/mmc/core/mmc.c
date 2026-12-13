@@ -9,6 +9,13 @@
  * it under the terms of the GNU General Public License version 2 as
  * published by the Free Software Foundation.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #include <linux/err.h>
 #include <linux/slab.h>
@@ -21,10 +28,14 @@
 #include <linux/reboot.h>
 #include <trace/events/mmc.h>
 
+#include <soc/qcom/smsm.h>
+
 #include "core.h"
 #include "bus.h"
 #include "mmc_ops.h"
 #include "sd_ops.h"
+
+unsigned long mmc_log = 0; /* Debug Console Flag OFF:0 ON:Other */
 
 static const unsigned int tran_exp[] = {
 	10000,		100000,		1000000,	10000000,
@@ -133,6 +144,10 @@ static const struct mmc_fixup mmc_fixups[] = {
 	/* Disable cache for specific cards */
 	MMC_FIXUP("MMC16G", CID_MANFID_KINGSTON, CID_OEMID_ANY,
 		add_quirk_mmc, MMC_QUIRK_CACHE_DISABLE),
+
+	/* Disable cache for all eMMC cards */
+	MMC_FIXUP(CID_NAME_ANY, CID_MANFID_ANY, CID_OEMID_ANY,
+	add_quirk_mmc, MMC_QUIRK_CACHE_DISABLE),
 
 	END_FIXUP
 };
@@ -428,6 +443,8 @@ static int mmc_read_ext_csd(struct mmc_card *card, u8 *ext_csd)
 		}
 	}
 
+	mmc_fixup_device(card, mmc_fixups);
+
 	/*
 	 * The EXT_CSD format is meant to be forward compatible. As long
 	 * as CSD_STRUCTURE does not change, all values for EXT_CSD_REV
@@ -587,7 +604,7 @@ static int mmc_read_ext_csd(struct mmc_card *card, u8 *ext_csd)
 			card->ext_csd.bkops_en = ext_csd[EXT_CSD_BKOPS_EN];
 			card->ext_csd.raw_bkops_status =
 				ext_csd[EXT_CSD_BKOPS_STATUS];
-			pr_info("%s: BKOPS_EN equals 0x%x\n",
+			pr_notice("%s: BKOPS_EN equals 0x%x\n",
 					mmc_hostname(card->host),
 					card->ext_csd.bkops_en);
 
@@ -670,9 +687,10 @@ static int mmc_read_ext_csd(struct mmc_card *card, u8 *ext_csd)
 		 * Enhance Strobe here.
 		 */
 		card->ext_csd.strobe_support = ext_csd[EXT_CSD_STROBE_SUPPORT];
-		card->ext_csd.cmdq_support = ext_csd[EXT_CSD_CMDQ_SUPPORT];
+//		card->ext_csd.cmdq_support = ext_csd[EXT_CSD_CMDQ_SUPPORT];
+		card->ext_csd.cmdq_support = 0;
 		card->ext_csd.fw_version = ext_csd[EXT_CSD_FW_VERSION];
-		pr_info("%s: eMMC FW version: 0x%02x\n",
+		pr_notice("%s: eMMC FW version: 0x%02x\n",
 			mmc_hostname(card->host),
 			card->ext_csd.fw_version);
 		if (card->ext_csd.cmdq_support) {
@@ -682,9 +700,12 @@ static int mmc_read_ext_csd(struct mmc_card *card, u8 *ext_csd)
 			 */
 			card->ext_csd.cmdq_depth =
 				ext_csd[EXT_CSD_CMDQ_DEPTH] + 1;
-			pr_info("%s: CMDQ supported: depth: %d\n",
+			pr_notice("%s: CMDQ supported: depth: %d\n",
 				mmc_hostname(card->host),
 				card->ext_csd.cmdq_depth);
+		} else {
+			pr_notice("%s: *CMDQ not supported\n",
+				mmc_hostname(card->host));
 		}
 		card->ext_csd.barrier_support =
 			ext_csd[EXT_CSD_BARRIER_SUPPORT];
@@ -830,6 +851,37 @@ MMC_DEV_ATTR(enhanced_rpmb_supported, "%#x\n",
 		card->ext_csd.enhanced_rpmb_supported);
 MMC_DEV_ATTR(rel_sectors, "%#x\n", card->ext_csd.rel_sectors);
 
+static ssize_t ram_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	const u8 *ram = kc_smem_alloc(SMEM_DDR_DATA_INFO,
+				      KCC_SMEM_DDR_DATA_INFO_SIZE);
+
+	if (!ram)
+		return -ENODATA;
+	buf[0] = ram[0];
+	return sizeof(buf[0]);
+}
+static ssize_t rom_show (struct device *dev, struct device_attribute *attr, char *buf) {
+	struct mmc_card *card = mmc_dev_to_card(dev);
+	buf[0] = card->cid.manfid;
+	return sizeof(buf[0]);
+}
+
+static ssize_t mmc_log_show (struct device *dev, struct device_attribute *attr, char *buf) {
+	return sprintf(buf, "%ld\n", mmc_log);
+}
+
+static ssize_t mmc_log_store (struct device *dev, struct device_attribute *attr, const char *buf, size_t len) {
+	mmc_log = simple_strtoul(buf, NULL, 0);
+	return len;
+}
+
+DEVICE_ATTR(ram, S_IRUGO, ram_show, NULL);
+DEVICE_ATTR(rom, S_IRUGO, rom_show, NULL);
+
+DEVICE_ATTR(mmc_log, S_IRUGO|S_IWUSR, mmc_log_show, mmc_log_store);
+
 static struct attribute *mmc_std_attrs[] = {
 	&dev_attr_cid.attr,
 	&dev_attr_csd.attr,
@@ -851,6 +903,9 @@ static struct attribute *mmc_std_attrs[] = {
 	&dev_attr_raw_rpmb_size_mult.attr,
 	&dev_attr_enhanced_rpmb_supported.attr,
 	&dev_attr_rel_sectors.attr,
+	&dev_attr_ram.attr,
+	&dev_attr_rom.attr,
+	&dev_attr_mmc_log.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(mmc_std);
@@ -1154,6 +1209,7 @@ static int mmc_select_hs400(struct mmc_card *card)
 	struct mmc_host *host = card->host;
 	int err = 0;
 	u8 val;
+	u8 hs_timing_value;
 
 	/*
 	 * HS400 mode requires 8-bit bus width
@@ -1219,8 +1275,13 @@ static int mmc_select_hs400(struct mmc_card *card)
 		return err;
 	}
 
+	if ( card->cid.manfid == 0x11 )
+		hs_timing_value = 0x43;
+	else
+		hs_timing_value = EXT_CSD_TIMING_HS400;
+
 	err = __mmc_switch(card, EXT_CSD_CMD_SET_NORMAL,
-			   EXT_CSD_HS_TIMING, EXT_CSD_TIMING_HS400,
+			   EXT_CSD_HS_TIMING, hs_timing_value,
 			   card->ext_csd.generic_cmd6_time,
 			   true, false, true);
 	if (err) {
@@ -2024,6 +2085,9 @@ reinit:
 			 * Thus, it is best to explicitly disable cache in case
 			 * we want to avoid cache.
 			 */
+			pr_notice("%s: %s: eMMC CACHE_CTRL disable\n",
+						mmc_hostname(card->host), __func__);
+
 			err = mmc_switch(card, EXT_CSD_CMD_SET_NORMAL,
 					EXT_CSD_CACHE_CTRL, 0,
 					card->ext_csd.generic_cmd6_time);
@@ -2244,6 +2308,8 @@ int mmc_send_pon(struct mmc_card *card)
 
 	if (!mmc_can_poweroff_notify(card))
 		goto out;
+
+	card->pon_type = MMC_LONG_PON;
 
 	mmc_get_card(card);
 	if (card->pon_type & MMC_LONG_PON)
