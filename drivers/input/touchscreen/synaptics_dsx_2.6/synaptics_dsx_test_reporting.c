@@ -1,4 +1,9 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ */
+/*
  * Synaptics DSX touchscreen driver
  *
  * Copyright (C) 2012-2015 Synaptics Incorporated. All rights reserved.
@@ -40,7 +45,7 @@
 #include <linux/ctype.h>
 #include <linux/hrtimer.h>
 #include <linux/platform_device.h>
-#include <linux/input/synaptics_dsx_v2_6.h>
+#include <linux/input/synaptics_dsx.h>
 #include "synaptics_dsx_core.h"
 
 #define SYSFS_FOLDER_NAME "f54"
@@ -181,6 +186,7 @@
 #define CONTROL_149_SIZE 1
 #define CONTROL_163_SIZE 1
 #define CONTROL_165_SIZE 1
+#define CONTROL_166_SIZE 1
 #define CONTROL_167_SIZE 1
 #define CONTROL_176_SIZE 1
 #define CONTROL_179_SIZE 1
@@ -198,13 +204,23 @@
 static ssize_t concat(test_sysfs, _##propname##_show)(\
 		struct device *dev,\
 		struct device_attribute *attr,\
-		char *buf);
+		char *buf);\
+\
+static struct device_attribute dev_attr_##propname =\
+		__ATTR(propname, S_IRUGO,\
+		concat(test_sysfs, _##propname##_show),\
+		synaptics_rmi4_store_error);
 
 #define store_prototype(propname)\
 static ssize_t concat(test_sysfs, _##propname##_store)(\
 		struct device *dev,\
 		struct device_attribute *attr,\
-		const char *buf, size_t count);
+		const char *buf, size_t count);\
+\
+struct device_attribute dev_attr_##propname =\
+		__ATTR(propname, S_IWUSR,\
+		synaptics_rmi4_show_error,\
+		concat(test_sysfs, _##propname##_store));
 
 #define show_store_prototype(propname)\
 static ssize_t concat(test_sysfs, _##propname##_show)(\
@@ -217,8 +233,8 @@ static ssize_t concat(test_sysfs, _##propname##_store)(\
 		struct device_attribute *attr,\
 		const char *buf, size_t count);\
 \
-static struct device_attribute dev_attr_##propname =\
-		__ATTR(propname, (S_IRUGO | S_IWUGO),\
+struct device_attribute dev_attr_##propname =\
+		__ATTR(propname, (S_IRUGO | S_IWUSR),\
 		concat(test_sysfs, _##propname##_show),\
 		concat(test_sysfs, _##propname##_store));
 
@@ -274,6 +290,7 @@ enum f54_report_types {
 	F54_ABS_HYBRID_RAW_CAP = 63,
 	F54_AMP_FULL_RAW_CAP = 78,
 	F54_AMP_RAW_ADC = 83,
+	F54_FULL_RAW_CAP_TDDI = 92,
 	INVALID_REPORT_TYPE = -1,
 };
 
@@ -625,7 +642,7 @@ struct f54_query_40 {
 			unsigned char has_ctrl163_query41:1;
 			unsigned char f54_query40_b2:1;
 			unsigned char has_ctrl165_query42:1;
-			unsigned char f54_query40_b4:1;
+			unsigned char has_ctrl166:1;
 			unsigned char has_ctrl167:1;
 			unsigned char f54_query40_b6:1;
 			unsigned char has_query43:1;
@@ -971,9 +988,11 @@ struct f55_query_17 {
 		struct {
 			unsigned char f55_query17_b0:1;
 			unsigned char has_ctrl16:1;
-			unsigned char f55_query17_b2:1;
+			unsigned char has_ctrl18_ctrl19:1;
 			unsigned char has_ctrl17:1;
-			unsigned char f55_query17_b4__6:3;
+			unsigned char has_ctrl20:1;
+			unsigned char has_ctrl21:1;
+			unsigned char has_ctrl22:1;
 			unsigned char has_query18:1;
 		} __packed;
 		unsigned char data[1];
@@ -983,7 +1002,13 @@ struct f55_query_17 {
 struct f55_query_18 {
 	union {
 		struct {
-			unsigned char f55_query18_b0__6:7;
+			unsigned char has_ctrl23:1;
+			unsigned char has_ctrl24:1;
+			unsigned char has_query19:1;
+			unsigned char has_ctrl25:1;
+			unsigned char has_ctrl26:1;
+			unsigned char has_ctrl27_query20:1;
+			unsigned char has_ctrl28_query21:1;
 			unsigned char has_query22:1;
 		} __packed;
 		unsigned char data[1];
@@ -993,11 +1018,14 @@ struct f55_query_18 {
 struct f55_query_22 {
 	union {
 		struct {
-			unsigned char f55_query22_b0:1;
+			unsigned char has_ctrl29:1;
 			unsigned char has_query23:1;
 			unsigned char has_guard_disable:1;
 			unsigned char has_ctrl30:1;
-			unsigned char f55_query22_b4__7:4;
+			unsigned char has_ctrl31:1;
+			unsigned char has_ctrl32:1;
+			unsigned char has_query24_through_query27:1;
+			unsigned char has_query28:1;
 		} __packed;
 		unsigned char data[1];
 	};
@@ -1015,11 +1043,57 @@ struct f55_query_23 {
 	};
 };
 
+struct f55_query_28 {
+	union {
+		struct {
+			unsigned char f55_query28_b0__4:5;
+			unsigned char has_ctrl37:1;
+			unsigned char has_query29:1;
+			unsigned char has_query30:1;
+		} __packed;
+		unsigned char data[1];
+	};
+};
+
+struct f55_query_30 {
+	union {
+		struct {
+			unsigned char has_ctrl38:1;
+			unsigned char has_query31_query32:1;
+			unsigned char has_ctrl39:1;
+			unsigned char has_ctrl40:1;
+			unsigned char has_ctrl41:1;
+			unsigned char has_ctrl42:1;
+			unsigned char f55_query30_b6:1;
+			unsigned char has_query33:1;
+		} __packed;
+		unsigned char data[1];
+	};
+};
+
+struct f55_query_33 {
+	union {
+		struct {
+			unsigned char f55_query33_b0__1:2;
+			unsigned char has_ctrl45_ctrl46:1;
+			unsigned char f55_query33_b3:1;
+			unsigned char has_ctrl47_sub0_sub1:1;
+			unsigned char f55_query33_b5__7:3;
+		} __packed;
+		unsigned char data[1];
+	};
+};
+
 struct synaptics_rmi4_f55_handle {
 	bool amp_sensor;
+	bool has_force;
 	unsigned char size_of_column2mux;
+	unsigned char force_tx_offset;
+	unsigned char force_rx_offset;
 	unsigned char *tx_assignment;
 	unsigned char *rx_assignment;
+	unsigned char *force_tx_assignment;
+	unsigned char *force_rx_assignment;
 	unsigned short query_base_addr;
 	unsigned short control_base_addr;
 	unsigned short data_base_addr;
@@ -1031,14 +1105,20 @@ struct synaptics_rmi4_f55_handle {
 	struct f55_query_18 query_18;
 	struct f55_query_22 query_22;
 	struct f55_query_23 query_23;
+	struct f55_query_28 query_28;
+	struct f55_query_30 query_30;
+	struct f55_query_33 query_33;
 };
 
 show_prototype(num_of_mapped_tx)
 show_prototype(num_of_mapped_rx)
 show_prototype(tx_mapping)
 show_prototype(rx_mapping)
+show_prototype(force_tx_mapping)
+show_prototype(force_rx_mapping)
 show_prototype(report_size)
 show_prototype(status)
+show_prototype(ng_fw_ver_check)
 store_prototype(do_preparation)
 store_prototype(force_cal)
 store_prototype(get_report)
@@ -1054,8 +1134,11 @@ static struct attribute *attrs[] = {
 	attrify(num_of_mapped_rx),
 	attrify(tx_mapping),
 	attrify(rx_mapping),
+	attrify(force_tx_mapping),
+	attrify(force_rx_mapping),
 	attrify(report_size),
 	attrify(status),
+	attrify(ng_fw_ver_check),
 	attrify(do_preparation),
 	attrify(force_cal),
 	attrify(get_report),
@@ -1087,11 +1170,15 @@ static struct bin_attribute test_report_data = {
 
 static struct synaptics_rmi4_f54_handle *f54;
 static struct synaptics_rmi4_f55_handle *f55;
+static struct mutex f54_mutex;
+
+void synaptics_rmi4_force_update(struct synaptics_rmi4_data *rmi4_data);
 
 DECLARE_COMPLETION(test_remove_complete);
 
 static bool test_report_type_valid(enum f54_report_types report_type)
 {
+	pr_debug("%s is called\n",__func__);
 	switch (report_type) {
 	case F54_8BIT_IMAGE:
 	case F54_16BIT_IMAGE:
@@ -1119,6 +1206,7 @@ static bool test_report_type_valid(enum f54_report_types report_type)
 	case F54_ABS_HYBRID_RAW_CAP:
 	case F54_AMP_FULL_RAW_CAP:
 	case F54_AMP_RAW_ADC:
+	case F54_FULL_RAW_CAP_TDDI:
 		return true;
 		break;
 	default:
@@ -1134,6 +1222,7 @@ static void test_set_report_size(void)
 	unsigned char tx = f54->tx_assigned;
 	unsigned char rx = f54->rx_assigned;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	switch (f54->report_type) {
 	case F54_8BIT_IMAGE:
@@ -1147,6 +1236,7 @@ static void test_set_report_size(void)
 	case F54_SENSOR_SPEED:
 	case F54_AMP_FULL_RAW_CAP:
 	case F54_AMP_RAW_ADC:
+	case F54_FULL_RAW_CAP_TDDI:
 		f54->report_size = 2 * tx * rx;
 		break;
 	case F54_HIGH_RESISTANCE:
@@ -1220,6 +1310,7 @@ static int test_set_interrupt(bool set)
 	unsigned char *intr_mask;
 	unsigned short f01_ctrl_reg;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	intr_mask = rmi4_data->intr_mask;
 	f01_ctrl_reg = rmi4_data->f01_ctrl_base_addr + 1 + f54->intr_reg_num;
@@ -1274,6 +1365,7 @@ static int test_wait_for_command_completion(void)
 	unsigned char value;
 	unsigned char timeout_count;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	timeout_count = 0;
 	do {
@@ -1309,6 +1401,7 @@ static int test_do_command(unsigned char command)
 {
 	int retval;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
 			f54->command_base_addr,
@@ -1334,8 +1427,8 @@ static int test_do_preparation(void)
 	unsigned char value;
 	unsigned char zero = 0x00;
 	unsigned char device_ctrl;
-	struct f54_control_86 reg_86;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			rmi4_data->f01_ctrl_base_addr,
@@ -1361,22 +1454,6 @@ static int test_do_preparation(void)
 		return retval;
 	}
 
-	if ((f54->query.has_query13) &&
-			(f54->query_13.has_ctrl86)) {
-		reg_86.data[0] = f54->control.reg_86->data[0];
-		reg_86.dynamic_sense_display_ratio = 1;
-		retval = synaptics_rmi4_reg_write(rmi4_data,
-				f54->control.reg_86->address,
-				reg_86.data,
-				sizeof(reg_86.data));
-		if (retval < 0) {
-			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to set sense display ratio\n",
-					__func__);
-			return retval;
-		}
-	}
-
 	if (f54->skip_preparation)
 		return 0;
 
@@ -1389,6 +1466,7 @@ static int test_do_preparation(void)
 	case F54_ABS_DELTA_CAP:
 	case F54_ABS_HYBRID_DELTA_CAP:
 	case F54_ABS_HYBRID_RAW_CAP:
+	case F54_FULL_RAW_CAP_TDDI:
 		break;
 	case F54_AMP_RAW_ADC:
 		if (f54->query_49.has_ctrl188) {
@@ -1496,6 +1574,7 @@ static int test_do_afe_calibration(enum f54_afe_cal mode)
 	unsigned char timeout = CALIBRATION_TIMEOUT_S;
 	unsigned char timeout_count = 0;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			f54->control.reg_188->address,
@@ -1586,6 +1665,7 @@ static int test_check_for_idle_status(void)
 {
 	int retval;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	switch (f54->status) {
 	case STATUS_IDLE:
@@ -1618,6 +1698,7 @@ static void test_timeout_work(struct work_struct *work)
 	int retval;
 	unsigned char command;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	mutex_lock(&f54->status_mutex);
 
@@ -1651,6 +1732,7 @@ exit:
 
 static enum hrtimer_restart test_get_report_timeout(struct hrtimer *timer)
 {
+	pr_debug("%s is called\n",__func__);
 	schedule_work(&(f54->timeout_work));
 
 	return HRTIMER_NORESTART;
@@ -1659,12 +1741,14 @@ static enum hrtimer_restart test_get_report_timeout(struct hrtimer *timer)
 static ssize_t test_sysfs_num_of_mapped_tx_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
+	pr_debug("%s is called\n",__func__);
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->tx_assigned);
 }
 
 static ssize_t test_sysfs_num_of_mapped_rx_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
+	pr_debug("%s is called\n",__func__);
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->rx_assigned);
 }
 
@@ -1676,6 +1760,7 @@ static ssize_t test_sysfs_tx_mapping_show(struct device *dev,
 	unsigned char ii;
 	unsigned char tx_num;
 	unsigned char tx_electrodes = f54->query.num_of_tx_electrodes;
+	pr_debug("%s is called\n",__func__);
 
 	if (!f55)
 		return -EINVAL;
@@ -1704,6 +1789,7 @@ static ssize_t test_sysfs_rx_mapping_show(struct device *dev,
 	unsigned char ii;
 	unsigned char rx_num;
 	unsigned char rx_electrodes = f54->query.num_of_rx_electrodes;
+	pr_debug("%s is called\n",__func__);
 
 	if (!f55)
 		return -EINVAL;
@@ -1724,9 +1810,68 @@ static ssize_t test_sysfs_rx_mapping_show(struct device *dev,
 	return count;
 }
 
+static ssize_t test_sysfs_force_tx_mapping_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	int cnt;
+	int count = 0;
+	unsigned char ii;
+	unsigned char tx_num;
+	unsigned char tx_electrodes = f54->query.num_of_tx_electrodes;
+	pr_debug("%s is called\n",__func__);
+
+	if (!f55 || !f55->has_force)
+		return -EINVAL;
+
+	for (ii = 0; ii < tx_electrodes; ii++) {
+		tx_num = f55->force_tx_assignment[ii];
+		if (tx_num == 0xff)
+			cnt = snprintf(buf, PAGE_SIZE - count, "xx ");
+		else
+			cnt = snprintf(buf, PAGE_SIZE - count, "%02u ", tx_num);
+		buf += cnt;
+		count += cnt;
+	}
+
+	snprintf(buf, PAGE_SIZE - count, "\n");
+	count++;
+
+	return count;
+}
+
+static ssize_t test_sysfs_force_rx_mapping_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	int cnt;
+	int count = 0;
+	unsigned char ii;
+	unsigned char rx_num;
+	unsigned char rx_electrodes = f54->query.num_of_rx_electrodes;
+	pr_debug("%s is called\n",__func__);
+
+	if (!f55 || !f55->has_force)
+		return -EINVAL;
+
+	for (ii = 0; ii < rx_electrodes; ii++) {
+		rx_num = f55->force_rx_assignment[ii];
+		if (rx_num == 0xff)
+			cnt = snprintf(buf, PAGE_SIZE - count, "xx ");
+		else
+			cnt = snprintf(buf, PAGE_SIZE - count, "%02u ", rx_num);
+		buf += cnt;
+		count += cnt;
+	}
+
+	snprintf(buf, PAGE_SIZE - count, "\n");
+	count++;
+
+	return count;
+}
+
 static ssize_t test_sysfs_report_size_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
+	pr_debug("%s is called\n",__func__);
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->report_size);
 }
 
@@ -1734,6 +1879,7 @@ static ssize_t test_sysfs_status_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	int retval;
+	pr_debug("%s is called\n",__func__);
 
 	mutex_lock(&f54->status_mutex);
 
@@ -1744,12 +1890,20 @@ static ssize_t test_sysfs_status_show(struct device *dev,
 	return retval;
 }
 
+static ssize_t test_sysfs_ng_fw_ver_check_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	pr_debug("%s is called\n",__func__);
+	return snprintf(buf, PAGE_SIZE, "%d\n", synaptics_ng_fw_ver_check());
+}
+
 static ssize_t test_sysfs_do_preparation_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
 	int retval;
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -1786,6 +1940,7 @@ static ssize_t test_sysfs_force_cal_store(struct device *dev,
 	int retval;
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -1823,6 +1978,7 @@ static ssize_t test_sysfs_get_report_store(struct device *dev,
 	unsigned char command;
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -1883,6 +2039,7 @@ static ssize_t test_sysfs_resume_touch_store(struct device *dev,
 	unsigned char device_ctrl;
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -1916,20 +2073,6 @@ static ssize_t test_sysfs_resume_touch_store(struct device *dev,
 		return retval;
 	}
 
-	if ((f54->query.has_query13) &&
-			(f54->query_13.has_ctrl86)) {
-		retval = synaptics_rmi4_reg_write(rmi4_data,
-				f54->control.reg_86->address,
-				f54->control.reg_86->data,
-				sizeof(f54->control.reg_86->data));
-		if (retval < 0) {
-			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to restore sense display ratio\n",
-					__func__);
-			return retval;
-		}
-	}
-
 	test_set_interrupt(false);
 
 	if (f54->skip_preparation)
@@ -1944,6 +2087,7 @@ static ssize_t test_sysfs_resume_touch_store(struct device *dev,
 	case F54_ABS_DELTA_CAP:
 	case F54_ABS_HYBRID_DELTA_CAP:
 	case F54_ABS_HYBRID_RAW_CAP:
+	case F54_FULL_RAW_CAP_TDDI:
 		break;
 	case F54_AMP_RAW_ADC:
 		if (f54->query_49.has_ctrl188) {
@@ -1983,6 +2127,7 @@ static ssize_t test_sysfs_do_afe_calibration_store(struct device *dev,
 	int retval;
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -2009,6 +2154,7 @@ static ssize_t test_sysfs_do_afe_calibration_store(struct device *dev,
 static ssize_t test_sysfs_report_type_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
+	pr_debug("%s is called\n",__func__);
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->report_type);
 }
 
@@ -2019,6 +2165,7 @@ static ssize_t test_sysfs_report_type_store(struct device *dev,
 	unsigned char data;
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -2065,6 +2212,7 @@ static ssize_t test_sysfs_fifoindex_show(struct device *dev,
 	int retval;
 	unsigned char data[2];
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			f54->data_base_addr + REPORT_INDEX_OFFSET,
@@ -2089,6 +2237,7 @@ static ssize_t test_sysfs_fifoindex_store(struct device *dev,
 	unsigned char data[2];
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -2115,6 +2264,7 @@ static ssize_t test_sysfs_fifoindex_store(struct device *dev,
 static ssize_t test_sysfs_no_auto_cal_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
+	pr_debug("%s is called\n",__func__);
 	return snprintf(buf, PAGE_SIZE, "%u\n", f54->no_auto_cal);
 }
 
@@ -2125,6 +2275,7 @@ static ssize_t test_sysfs_no_auto_cal_store(struct device *dev,
 	unsigned char data;
 	unsigned long setting;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = sstrtoul(buf, 10, &setting);
 	if (retval)
@@ -2179,6 +2330,7 @@ static ssize_t test_sysfs_read_report_show(struct device *dev,
 	int *report_data_32;
 	unsigned short *report_data_u16;
 	unsigned int *report_data_u32;
+	pr_debug("%s is called\n",__func__);
 
 	switch (f54->report_type) {
 	case F54_8BIT_IMAGE:
@@ -2220,6 +2372,7 @@ static ssize_t test_sysfs_read_report_show(struct device *dev,
 	case F54_FULL_RAW_CAP_NO_RX_COUPLING:
 	case F54_SENSOR_SPEED:
 	case F54_AMP_FULL_RAW_CAP:
+	case F54_FULL_RAW_CAP_TDDI:
 		report_data_16 = (short *)f54->report_data;
 		cnt = snprintf(buf, PAGE_SIZE - count, "tx = %d\nrx = %d\n",
 				tx_num, rx_num);
@@ -2385,6 +2538,7 @@ static ssize_t test_sysfs_read_report_store(struct device *dev,
 	unsigned char timeout_count;
 	const char cmd[] = {'1', 0};
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = test_sysfs_report_type_store(dev, attr, buf, count);
 	if (retval < 0)
@@ -2433,6 +2587,7 @@ static ssize_t test_sysfs_data_read(struct file *data_file,
 	int retval;
 	unsigned int read_size;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	mutex_lock(&f54->status_mutex);
 
@@ -2475,6 +2630,7 @@ static void test_report_work(struct work_struct *work)
 	int retval;
 	unsigned char report_index[2];
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	mutex_lock(&f54->status_mutex);
 
@@ -2555,6 +2711,7 @@ exit:
 
 static void test_remove_sysfs(void)
 {
+	pr_debug("%s is called\n",__func__);
 	sysfs_remove_group(f54->sysfs_dir, &attr_group);
 	sysfs_remove_bin_file(f54->sysfs_dir, &test_report_data);
 	kobject_put(f54->sysfs_dir);
@@ -2566,6 +2723,14 @@ static int test_set_sysfs(void)
 {
 	int retval;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
+
+	if (f54->sysfs_dir) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to create sysfs directory. Already exist!\n",
+				__func__);
+		goto exit_attributes;
+	}
 
 	f54->sysfs_dir = kobject_create_and_add(SYSFS_FOLDER_NAME,
 			&rmi4_data->input_dev->dev.kobj);
@@ -2608,6 +2773,7 @@ exit_directory:
 static void test_free_control_mem(void)
 {
 	struct f54_control control = f54->control;
+	pr_debug("%s is called\n",__func__);
 
 	kfree(control.reg_7);
 	kfree(control.reg_41);
@@ -2624,6 +2790,7 @@ static void test_free_control_mem(void)
 static void test_set_data(void)
 {
 	unsigned short reg_addr;
+	pr_debug("%s is called\n",__func__);
 
 	reg_addr = f54->data_base_addr + REPORT_DATA_OFFSET + 1;
 
@@ -2748,6 +2915,7 @@ static int test_set_controls(void)
 	unsigned short reg_addr = f54->control_base_addr;
 	struct f54_control *control = &f54->control;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	num_of_sensing_freqs = f54->query.number_of_sensing_frequencies;
 
@@ -3245,7 +3413,9 @@ static int test_set_controls(void)
 	if (f54->query_40.has_ctrl165_query42)
 		reg_addr += CONTROL_165_SIZE;
 
-	/* control 166 reserved */
+	/* control 166 */
+	if (f54->query_40.has_ctrl166)
+		reg_addr += CONTROL_166_SIZE;
 
 	/* control 167 */
 	if (f54->query_40.has_ctrl167)
@@ -3289,6 +3459,7 @@ static int test_set_queries(void)
 	int retval;
 	unsigned char offset;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			f54->query_base_addr,
@@ -3622,6 +3793,7 @@ static void test_f54_set_regs(struct synaptics_rmi4_data *rmi4_data,
 {
 	unsigned char ii;
 	unsigned char intr_offset;
+	pr_debug("%s is called\n",__func__);
 
 	f54->query_base_addr = fd->query_base_addr | (page << 8);
 	f54->control_base_addr = fd->ctrl_base_addr | (page << 8);
@@ -3643,11 +3815,177 @@ static void test_f54_set_regs(struct synaptics_rmi4_data *rmi4_data,
 	return;
 }
 
+static int test_f55_set_controls(void)
+{
+	unsigned char offset = 0;
+	pr_debug("%s is called\n",__func__);
+
+	/* controls 0 1 2 */
+	if (f55->query.has_sensor_assignment)
+		offset += 3;
+
+	/* control 3 */
+	if (f55->query.has_edge_compensation)
+		offset++;
+
+	/* control 4 */
+	if (f55->query.curve_compensation_mode == 0x1 ||
+			f55->query.curve_compensation_mode == 0x2)
+		offset++;
+
+	/* control 5 */
+	if (f55->query.curve_compensation_mode == 0x2)
+		offset++;
+
+	/* control 6 */
+	if (f55->query.has_ctrl6)
+		offset++;
+
+	/* control 7 */
+	if (f55->query.has_alternate_transmitter_assignment)
+		offset++;
+
+	/* control 8 */
+	if (f55->query_3.has_ctrl8)
+		offset++;
+
+	/* control 9 */
+	if (f55->query_3.has_ctrl9)
+		offset++;
+
+	/* control 10 */
+	if (f55->query_5.has_corner_compensation)
+		offset++;
+
+	/* control 11 */
+	if (f55->query.curve_compensation_mode == 0x3)
+		offset++;
+
+	/* control 12 */
+	if (f55->query_5.has_ctrl12)
+		offset++;
+
+	/* control 13 */
+	if (f55->query_5.has_ctrl13)
+		offset++;
+
+	/* control 14 */
+	if (f55->query_5.has_ctrl14)
+		offset++;
+
+	/* control 15 */
+	if (f55->query_5.has_basis_function)
+		offset++;
+
+	/* control 16 */
+	if (f55->query_17.has_ctrl16)
+		offset++;
+
+	/* control 17 */
+	if (f55->query_17.has_ctrl17)
+		offset++;
+
+	/* controls 18 19 */
+	if (f55->query_17.has_ctrl18_ctrl19)
+		offset += 2;
+
+	/* control 20 */
+	if (f55->query_17.has_ctrl20)
+		offset++;
+
+	/* control 21 */
+	if (f55->query_17.has_ctrl21)
+		offset++;
+
+	/* control 22 */
+	if (f55->query_17.has_ctrl22)
+		offset++;
+
+	/* control 23 */
+	if (f55->query_18.has_ctrl23)
+		offset++;
+
+	/* control 24 */
+	if (f55->query_18.has_ctrl24)
+		offset++;
+
+	/* control 25 */
+	if (f55->query_18.has_ctrl25)
+		offset++;
+
+	/* control 26 */
+	if (f55->query_18.has_ctrl26)
+		offset++;
+
+	/* control 27 */
+	if (f55->query_18.has_ctrl27_query20)
+		offset++;
+
+	/* control 28 */
+	if (f55->query_18.has_ctrl28_query21)
+		offset++;
+
+	/* control 29 */
+	if (f55->query_22.has_ctrl29)
+		offset++;
+
+	/* control 30 */
+	if (f55->query_22.has_ctrl30)
+		offset++;
+
+	/* control 31 */
+	if (f55->query_22.has_ctrl31)
+		offset++;
+
+	/* control 32 */
+	if (f55->query_22.has_ctrl32)
+		offset++;
+
+	/* controls 33 34 35 36 reserved */
+
+	/* control 37 */
+	if (f55->query_28.has_ctrl37)
+		offset++;
+
+	/* control 38 */
+	if (f55->query_30.has_ctrl38)
+		offset++;
+
+	/* control 39 */
+	if (f55->query_30.has_ctrl39)
+		offset++;
+
+	/* control 40 */
+	if (f55->query_30.has_ctrl40)
+		offset++;
+
+	/* control 41 */
+	if (f55->query_30.has_ctrl41)
+		offset++;
+
+	/* control 42 */
+	if (f55->query_30.has_ctrl42)
+		offset++;
+
+	/* controls 43 44 reserved */
+
+	/* controls 45 46 */
+	if (f55->query_33.has_ctrl45_ctrl46) {
+		f55->has_force = true;
+		f55->force_tx_offset = offset;
+		f55->force_rx_offset = offset + 1;
+		offset += 2;
+	}
+
+	return 0;
+}
+
 static int test_f55_set_queries(void)
 {
 	int retval;
 	unsigned char offset;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			f55->query_base_addr,
@@ -3670,8 +4008,7 @@ static int test_f55_set_queries(void)
 	}
 
 	/* query 4 */
-	if ((f55->query.has_single_layer_multi_touch) &&
-			(f55->query_3.has_ctrl9))
+	if (f55->query_3.has_ctrl9)
 		offset += 1;
 
 	/* query 5 */
@@ -3690,21 +4027,19 @@ static int test_f55_set_queries(void)
 		offset += 2;
 
 	/* query 8 */
-	if ((f55->query.has_single_layer_multi_touch) &&
-			f55->query_3.has_ctrl8)
+	if (f55->query_3.has_ctrl8)
 		offset += 1;
 
 	/* query 9 */
-	if ((f55->query.has_single_layer_multi_touch) &&
-			f55->query_3.has_query9)
+	if (f55->query_3.has_query9)
 		offset += 1;
 
 	/* queries 10 11 12 13 14 15 16 */
-	if ((f55->query.has_query5) && (f55->query_5.has_basis_function))
+	if (f55->query_5.has_basis_function)
 		offset += 7;
 
 	/* query 17 */
-	if ((f55->query.has_query5) && (f55->query_5.has_query17)) {
+	if (f55->query_5.has_query17) {
 		retval = synaptics_rmi4_reg_read(rmi4_data,
 				f55->query_base_addr + offset,
 				f55->query_17.data,
@@ -3715,9 +4050,7 @@ static int test_f55_set_queries(void)
 	}
 
 	/* query 18 */
-	if ((f55->query.has_query5) &&
-			(f55->query_5.has_query17) &&
-			(f55->query_17.has_query18)) {
+	if (f55->query_17.has_query18) {
 		retval = synaptics_rmi4_reg_read(rmi4_data,
 				f55->query_base_addr + offset,
 				f55->query_18.data,
@@ -3727,11 +4060,20 @@ static int test_f55_set_queries(void)
 		offset += 1;
 	}
 
+	/* query 19 */
+	if (f55->query_18.has_query19)
+		offset += 1;
+
+	/* query 20 */
+	if (f55->query_18.has_ctrl27_query20)
+		offset += 1;
+
+	/* query 21 */
+	if (f55->query_18.has_ctrl28_query21)
+		offset += 1;
+
 	/* query 22 */
-	if ((f55->query.has_query5) &&
-			(f55->query_5.has_query17) &&
-			(f55->query_17.has_query18) &&
-			(f55->query_18.has_query22)) {
+	if (f55->query_18.has_query22) {
 		retval = synaptics_rmi4_reg_read(rmi4_data,
 				f55->query_base_addr + offset,
 				f55->query_22.data,
@@ -3742,11 +4084,7 @@ static int test_f55_set_queries(void)
 	}
 
 	/* query 23 */
-	if ((f55->query.has_query5) &&
-			(f55->query_5.has_query17) &&
-			(f55->query_17.has_query18) &&
-			(f55->query_18.has_query22) &&
-			(f55->query_22.has_query23)) {
+	if (f55->query_22.has_query23) {
 		retval = synaptics_rmi4_reg_read(rmi4_data,
 				f55->query_base_addr + offset,
 				f55->query_23.data,
@@ -3759,6 +4097,49 @@ static int test_f55_set_queries(void)
 		f55->size_of_column2mux = f55->query_23.size_of_column2mux;
 	}
 
+	/* queries 24 25 26 27 reserved */
+
+	/* query 28 */
+	if (f55->query_22.has_query28) {
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				f55->query_base_addr + offset,
+				f55->query_28.data,
+				sizeof(f55->query_28.data));
+		if (retval < 0)
+			return retval;
+		offset += 1;
+	}
+
+	/* query 29 */
+	if (f55->query_28.has_query29)
+		offset += 1;
+
+	/* query 30 */
+	if (f55->query_28.has_query30) {
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				f55->query_base_addr + offset,
+				f55->query_30.data,
+				sizeof(f55->query_30.data));
+		if (retval < 0)
+			return retval;
+		offset += 1;
+	}
+
+	/* queries 31 32 */
+	if (f55->query_30.has_query31_query32)
+		offset += 2;
+
+	/* query 33 */
+	if (f55->query_30.has_query33) {
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				f55->query_base_addr + offset,
+				f55->query_33.data,
+				sizeof(f55->query_33.data));
+		if (retval < 0)
+			return retval;
+		offset += 1;
+	}
+
 	return 0;
 }
 
@@ -3768,6 +4149,7 @@ static void test_f55_init(struct synaptics_rmi4_data *rmi4_data)
 	unsigned char ii;
 	unsigned char rx_electrodes = f54->query.num_of_rx_electrodes;
 	unsigned char tx_electrodes = f54->query.num_of_tx_electrodes;
+	pr_debug("%s is called\n",__func__);
 
 	retval = test_f55_set_queries();
 	if (retval < 0) {
@@ -3779,6 +4161,14 @@ static void test_f55_init(struct synaptics_rmi4_data *rmi4_data)
 
 	if (!f55->query.has_sensor_assignment)
 		return;
+
+	retval = test_f55_set_controls();
+	if (retval < 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to set up f55 control registers\n",
+				__func__);
+		return;
+	}
 
 	f55->tx_assignment = kzalloc(tx_electrodes, GFP_KERNEL);
 	f55->rx_assignment = kzalloc(rx_electrodes, GFP_KERNEL);
@@ -3822,6 +4212,44 @@ static void test_f55_init(struct synaptics_rmi4_data *rmi4_data)
 		f54->rx_assigned /= 2;
 	}
 
+	/* force mapping */
+	if (f55->has_force) {
+		f55->force_tx_assignment = kzalloc(tx_electrodes, GFP_KERNEL);
+		f55->force_rx_assignment = kzalloc(rx_electrodes, GFP_KERNEL);
+
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				f55->control_base_addr + f55->force_tx_offset,
+				f55->force_tx_assignment,
+				tx_electrodes);
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to read f55 force tx assignment\n",
+					__func__);
+			return;
+		}
+
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				f55->control_base_addr + f55->force_rx_offset,
+				f55->force_rx_assignment,
+				rx_electrodes);
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to read f55 force rx assignment\n",
+					__func__);
+			return;
+		}
+
+		for (ii = 0; ii < tx_electrodes; ii++) {
+			if (f55->force_tx_assignment[ii] != 0xff)
+				f54->tx_assigned++;
+		}
+
+		for (ii = 0; ii < rx_electrodes; ii++) {
+			if (f55->force_rx_assignment[ii] != 0xff)
+				f54->rx_assigned++;
+		}
+	}
+
 	return;
 }
 
@@ -3829,6 +4257,7 @@ static void test_f55_set_regs(struct synaptics_rmi4_data *rmi4_data,
 		struct synaptics_rmi4_fn_desc *fd,
 		unsigned char page)
 {
+	pr_debug("%s is called\n",__func__);
 	f55 = kzalloc(sizeof(*f55), GFP_KERNEL);
 	if (!f55) {
 		dev_err(rmi4_data->pdev->dev.parent,
@@ -3855,6 +4284,7 @@ static int test_scan_pdt(void)
 	bool f55found = false;
 	struct synaptics_rmi4_fn_desc rmi_fd;
 	struct synaptics_rmi4_data *rmi4_data = f54->rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	for (page = 0; page < PAGES_TO_SERVICE; page++) {
 		for (addr = PDT_START; addr > PDT_END; addr -= PDT_ENTRY_SIZE) {
@@ -3905,9 +4335,42 @@ pdt_done:
 	return 0;
 }
 
+#define FORCE_UPDATE (1 << 2)
+void synaptics_rmi4_force_update(struct synaptics_rmi4_data *rmi4_data)
+{
+	unsigned char command;
+	int err;
+	pr_debug("%s is called\n",__func__);
+
+	if (!f54)
+		return;
+
+	err = synaptics_rmi4_reg_read(rmi4_data,
+			f54->command_base_addr,
+			&command,
+			sizeof(command));
+	if (err < 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to read f54 command registers\n",
+				__func__);
+		return;
+	}
+
+	command |= FORCE_UPDATE;
+	synaptics_rmi4_reg_write(rmi4_data,
+			f54->command_base_addr,
+			&command,
+			sizeof(command));
+	pr_debug("%s: Force Update. write 0x%x\n", __func__, command);
+
+	return;
+}
+EXPORT_SYMBOL_GPL(synaptics_rmi4_force_update);
+
 static void synaptics_rmi4_test_attn(struct synaptics_rmi4_data *rmi4_data,
 		unsigned char intr_mask)
 {
+	pr_debug("%s is called\n",__func__);
 	if (!f54)
 		return;
 
@@ -3917,9 +4380,10 @@ static void synaptics_rmi4_test_attn(struct synaptics_rmi4_data *rmi4_data,
 	return;
 }
 
-static int synaptics_rmi4_test_init(struct synaptics_rmi4_data *rmi4_data)
+static int synaptics_rmi4_test_init_proc(struct synaptics_rmi4_data *rmi4_data)
 {
 	int retval;
+	pr_debug("%s is called\n",__func__);
 
 	if (f54) {
 		dev_dbg(rmi4_data->pdev->dev.parent,
@@ -3997,6 +4461,8 @@ exit_sysfs:
 	if (f55) {
 		kfree(f55->tx_assignment);
 		kfree(f55->rx_assignment);
+		kfree(f55->force_tx_assignment);
+		kfree(f55->force_rx_assignment);
 	}
 
 exit_free_control:
@@ -4012,8 +4478,26 @@ exit:
 	return retval;
 }
 
+static int synaptics_rmi4_test_init(struct synaptics_rmi4_data *rmi4_data)
+{
+	int retval = 0;
+	pr_debug("%s is called\n",__func__);
+
+	mutex_lock(&f54_mutex);
+
+	if (!f54) {
+		retval = synaptics_rmi4_test_init_proc(rmi4_data);
+	} else {
+		pr_err("%s: f54 already exist. Skip.\n", __func__);
+	}
+
+	mutex_unlock(&f54_mutex);
+	return retval;
+}
+
 static void synaptics_rmi4_test_remove(struct synaptics_rmi4_data *rmi4_data)
 {
+	pr_debug("%s is called\n",__func__);
 	if (!f54)
 		goto exit;
 
@@ -4028,6 +4512,8 @@ static void synaptics_rmi4_test_remove(struct synaptics_rmi4_data *rmi4_data)
 	if (f55) {
 		kfree(f55->tx_assignment);
 		kfree(f55->rx_assignment);
+		kfree(f55->force_tx_assignment);
+		kfree(f55->force_rx_assignment);
 	}
 
 	test_free_control_mem();
@@ -4050,15 +4536,21 @@ exit:
 static void synaptics_rmi4_test_reset(struct synaptics_rmi4_data *rmi4_data)
 {
 	int retval;
+	pr_debug("%s is called\n",__func__);
 
+	mutex_lock(&f54_mutex);
 	if (!f54) {
-		synaptics_rmi4_test_init(rmi4_data);
+		synaptics_rmi4_test_init_proc(rmi4_data);
+		mutex_unlock(&f54_mutex);
 		return;
 	}
+	mutex_unlock(&f54_mutex);
 
 	if (f55) {
 		kfree(f55->tx_assignment);
 		kfree(f55->rx_assignment);
+		kfree(f55->force_tx_assignment);
+		kfree(f55->force_rx_assignment);
 	}
 
 	test_free_control_mem();
@@ -4140,13 +4632,16 @@ static struct synaptics_rmi4_exp_fn test_module = {
 
 static int __init rmi4_test_module_init(void)
 {
+	pr_debug("%s is called\n",__func__);
 	synaptics_rmi4_new_function(&test_module, true);
+	mutex_init(&f54_mutex);
 
 	return 0;
 }
 
 static void __exit rmi4_test_module_exit(void)
 {
+	pr_debug("%s is called\n",__func__);
 	synaptics_rmi4_new_function(&test_module, false);
 
 	wait_for_completion(&test_remove_complete);

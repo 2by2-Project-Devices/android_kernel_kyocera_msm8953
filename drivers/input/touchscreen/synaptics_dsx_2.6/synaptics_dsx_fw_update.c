@@ -1,4 +1,10 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
+/*
  * Synaptics DSX touchscreen driver
  *
  * Copyright (C) 2012-2015 Synaptics Incorporated. All rights reserved.
@@ -35,24 +41,31 @@
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/interrupt.h>
+#include <linux/mutex.h>
 #include <linux/delay.h>
 #include <linux/input.h>
 #include <linux/firmware.h>
 #include <linux/platform_device.h>
-#include <linux/input/synaptics_dsx_v2_6.h>
+#include <linux/input/synaptics_dsx.h>
 #include "synaptics_dsx_core.h"
 
+#define FW_IHEX_NAME "synaptics/startup_fw_update.bin"
 #define FW_IMAGE_NAME "synaptics/startup_fw_update.img"
-
 #define DO_STARTUP_FW_UPDATE
-
+/*
 #ifdef DO_STARTUP_FW_UPDATE
+#ifdef CONFIG_REGISTER_FB
 #ifdef CONFIG_FB
 #define WAIT_FOR_FB_READY
 #define FB_READY_WAIT_MS 100
 #define FB_READY_TIMEOUT_S 30
 #endif
 #endif
+#endif
+*/
+/*
+#define MAX_WRITE_SIZE 4096
+*/
 
 #define FORCE_UPDATE false
 #define DO_LOCKDOWN false
@@ -66,6 +79,8 @@
 
 #define IMAGE_AREA_OFFSET 0x100
 #define LOCKDOWN_SIZE 0x50
+
+#define MAX_UTILITY_PARAMS 20
 
 #define V5V6_BOOTLOADER_ID_OFFSET 0
 #define V5V6_CONFIG_ID_SIZE 4
@@ -98,13 +113,14 @@
 #define V7_PARTITION_SUPPORT_BYTES 4
 
 #define F35_ERROR_CODE_OFFSET 0
+#define F35_FLASH_STATUS_OFFSET 5
 #define F35_CHUNK_NUM_LSB_OFFSET 0
 #define F35_CHUNK_NUM_MSB_OFFSET 1
 #define F35_CHUNK_DATA_OFFSET 2
 #define F35_CHUNK_COMMAND_OFFSET 18
 
 #define F35_CHUNK_SIZE 16
-#define F35_ERASE_ALL_WAIT_MS 3000
+#define F35_ERASE_ALL_WAIT_MS 5000
 #define F35_RESET_WAIT_MS 250
 
 #define SLEEP_MODE_NORMAL (0x00)
@@ -174,6 +190,9 @@ static ssize_t fwu_sysfs_perm_config_block_count_show(struct device *dev,
 static ssize_t fwu_sysfs_bl_config_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf);
 
+static ssize_t fwu_sysfs_utility_parameter_block_count_show(struct device *dev,
+		struct device_attribute *attr, char *buf);
+
 static ssize_t fwu_sysfs_guest_code_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf);
 
@@ -212,6 +231,7 @@ enum config_area {
 	BL_CONFIG_AREA,
 	DP_CONFIG_AREA,
 	FLASH_CONFIG_AREA,
+	UPP_AREA,
 };
 
 enum v7_status {
@@ -239,6 +259,8 @@ enum v7_partition_id {
 	CORE_CONFIG_PARTITION,
 	GUEST_CODE_PARTITION,
 	DISPLAY_CONFIG_PARTITION,
+	EXTERNAL_TOUCH_AFE_CONFIG_PARTITION,
+	UTILITY_PARAMETER_PARTITION,
 };
 
 enum v7_flash_command {
@@ -272,6 +294,8 @@ enum flash_command {
 	CMD_WRITE_CONFIG,
 	CMD_WRITE_LOCKDOWN,
 	CMD_WRITE_GUEST_CODE,
+	CMD_WRITE_BOOTLOADER,
+	CMD_WRITE_UTILITY_PARAM,
 	CMD_READ_CONFIG,
 	CMD_ERASE_ALL,
 	CMD_ERASE_UI_FIRMWARE,
@@ -280,6 +304,8 @@ enum flash_command {
 	CMD_ERASE_DISP_CONFIG,
 	CMD_ERASE_FLASH_CONFIG,
 	CMD_ERASE_GUEST_CODE,
+	CMD_ERASE_BOOTLOADER,
+	CMD_ERASE_UTILITY_PARAMETER,
 	CMD_ENABLE_FLASH_PROG,
 };
 
@@ -313,6 +339,15 @@ enum container_id {
 	CORE_CODE_CONTAINER,
 	CORE_CONFIG_CONTAINER,
 	DISPLAY_CONFIG_CONTAINER,
+	EXTERNAL_TOUCH_AFE_CONFIG_CONTAINER,
+	UTILITY_CONTAINER,
+	UTILITY_PARAMETER_CONTAINER,
+};
+
+enum utility_parameter_id {
+	UNUSED = 0,
+	FORCE_PARAMETER,
+	ANTI_BENDING_PARAMETER,
 };
 
 struct pdt_properties {
@@ -493,6 +528,7 @@ struct block_count {
 	unsigned short fl_config;
 	unsigned short bl_image;
 	unsigned short bl_config;
+	unsigned short utility_param;
 	unsigned short lockdown;
 	unsigned short guest_code;
 	unsigned short total_count;
@@ -502,7 +538,12 @@ struct physical_address {
 	unsigned short ui_firmware;
 	unsigned short ui_config;
 	unsigned short dp_config;
+	unsigned short pm_config;
 	unsigned short fl_config;
+	unsigned short bl_image;
+	unsigned short bl_config;
+	unsigned short utility_param;
+	unsigned short lockdown;
 	unsigned short guest_code;
 };
 
@@ -588,6 +629,7 @@ struct image_metadata {
 	bool contains_disp_config;
 	bool contains_perm_config;
 	bool contains_flash_config;
+	bool contains_utility_param;
 	unsigned int firmware_id;
 	unsigned int checksum;
 	unsigned int bootloader_size;
@@ -595,7 +637,9 @@ struct image_metadata {
 	unsigned char bl_version;
 	unsigned char product_id[PRODUCT_ID_SIZE + 1];
 	unsigned char cstmr_product_id[PRODUCT_ID_SIZE + 1];
+	unsigned char utility_param_id[MAX_UTILITY_PARAMS];
 	struct block_data bootloader;
+	struct block_data utility;
 	struct block_data ui_firmware;
 	struct block_data ui_config;
 	struct block_data dp_config;
@@ -603,6 +647,7 @@ struct image_metadata {
 	struct block_data fl_config;
 	struct block_data bl_image;
 	struct block_data bl_config;
+	struct block_data utility_param[MAX_UTILITY_PARAMS];
 	struct block_data lockdown;
 	struct block_data guest_code;
 	struct block_count blkcount;
@@ -614,10 +659,14 @@ struct synaptics_rmi4_fwu_handle {
 	bool initialized;
 	bool in_bl_mode;
 	bool in_ub_mode;
+	bool bl_mode_device;
 	bool force_update;
 	bool do_lockdown;
 	bool has_guest_code;
+	bool has_utility_param;
 	bool new_partition_table;
+	bool incompatible_partition_tables;
+	bool write_bootloader;
 	unsigned int data_pos;
 	unsigned char *ext_data_source;
 	unsigned char *read_config_buf;
@@ -627,6 +676,13 @@ struct synaptics_rmi4_fwu_handle {
 	unsigned char config_id[32];
 	unsigned char flash_status;
 	unsigned char partitions;
+#ifdef F51_DISCRETE_FORCE
+	unsigned char *cal_data;
+	unsigned short cal_data_off;
+	unsigned short cal_data_size;
+	unsigned short cal_data_buf_size;
+	unsigned short cal_packet_data_size;
+#endif
 	unsigned short block_size;
 	unsigned short config_size;
 	unsigned short config_area;
@@ -638,6 +694,7 @@ struct synaptics_rmi4_fwu_handle {
 	const unsigned char *config_data;
 	const unsigned char *image;
 	unsigned char *image_name;
+	unsigned int full_update_size;
 	unsigned int image_size;
 	struct image_metadata img;
 	struct register_offset off;
@@ -655,7 +712,7 @@ struct synaptics_rmi4_fwu_handle {
 static struct bin_attribute dev_attr_data = {
 	.attr = {
 		.name = "data",
-		.mode = (S_IRUGO | S_IWUGO),
+		.mode = (S_IRUGO | S_IWUSR),
 	},
 	.size = 0,
 	.read = fwu_sysfs_show_image,
@@ -668,47 +725,50 @@ static struct device_attribute attrs[] = {
 	__ATTR(dorecovery, S_IWUSR | S_IWGRP,
 			NULL,
 			fwu_sysfs_do_recovery_store),
-	__ATTR(doreflash, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(doreflash, S_IWUSR,
+			synaptics_rmi4_show_error,
 			fwu_sysfs_do_reflash_store),
-	__ATTR(writeconfig, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(writeconfig, S_IWUSR,
+			synaptics_rmi4_show_error,
 			fwu_sysfs_write_config_store),
-	__ATTR(readconfig, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(readconfig, S_IWUSR,
+			synaptics_rmi4_show_error,
 			fwu_sysfs_read_config_store),
-	__ATTR(configarea, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(configarea, S_IWUSR,
+			synaptics_rmi4_show_error,
 			fwu_sysfs_config_area_store),
-	__ATTR(imagename, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(imagename, S_IWUSR,
+			synaptics_rmi4_show_error,
 			fwu_sysfs_image_name_store),
-	__ATTR(imagesize, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(imagesize, S_IWUSR,
+			synaptics_rmi4_show_error,
 			fwu_sysfs_image_size_store),
 	__ATTR(blocksize, S_IRUGO,
 			fwu_sysfs_block_size_show,
-			NULL),
+			synaptics_rmi4_store_error),
 	__ATTR(fwblockcount, S_IRUGO,
 			fwu_sysfs_firmware_block_count_show,
-			NULL),
+			synaptics_rmi4_store_error),
 	__ATTR(configblockcount, S_IRUGO,
 			fwu_sysfs_configuration_block_count_show,
-			NULL),
+			synaptics_rmi4_store_error),
 	__ATTR(dispconfigblockcount, S_IRUGO,
 			fwu_sysfs_disp_config_block_count_show,
-			NULL),
+			synaptics_rmi4_store_error),
 	__ATTR(permconfigblockcount, S_IRUGO,
 			fwu_sysfs_perm_config_block_count_show,
-			NULL),
+			synaptics_rmi4_store_error),
 	__ATTR(blconfigblockcount, S_IRUGO,
 			fwu_sysfs_bl_config_block_count_show,
-			NULL),
+			synaptics_rmi4_store_error),
+	__ATTR(uppblockcount, S_IRUGO,
+			fwu_sysfs_utility_parameter_block_count_show,
+			synaptics_rmi4_store_error),
 	__ATTR(guestcodeblockcount, S_IRUGO,
 			fwu_sysfs_guest_code_block_count_show,
-			NULL),
-	__ATTR(writeguestcode, S_IWUSR | S_IWGRP,
-			NULL,
+			synaptics_rmi4_store_error),
+	__ATTR(writeguestcode, S_IWUSR,
+			synaptics_rmi4_show_error,
 			fwu_sysfs_write_guest_code_store),
 #endif
 };
@@ -716,6 +776,40 @@ static struct device_attribute attrs[] = {
 static struct synaptics_rmi4_fwu_handle *fwu;
 
 DECLARE_COMPLETION(fwu_remove_complete);
+DEFINE_MUTEX(fwu_sysfs_mutex);
+
+static void calculate_checksum(unsigned short *data, unsigned long len,
+		unsigned long *result)
+{
+	unsigned long temp;
+	unsigned long sum1 = 0xffff;
+	unsigned long sum2 = 0xffff;
+
+	*result = 0xffffffff;
+
+	while (len--) {
+		temp = *data;
+		sum1 += temp;
+		sum2 += sum1;
+		sum1 = (sum1 & 0xffff) + (sum1 >> 16);
+		sum2 = (sum2 & 0xffff) + (sum2 >> 16);
+		data++;
+	}
+
+	*result = sum2 << 16 | sum1;
+
+	return;
+}
+
+static void convert_to_little_endian(unsigned char *dest, unsigned long src)
+{
+	dest[0] = (unsigned char)(src & 0xff);
+	dest[1] = (unsigned char)((src >> 8) & 0xff);
+	dest[2] = (unsigned char)((src >> 16) & 0xff);
+	dest[3] = (unsigned char)((src >> 24) & 0xff);
+
+	return;
+}
 
 static unsigned int le_to_uint(const unsigned char *ptr)
 {
@@ -724,6 +818,95 @@ static unsigned int le_to_uint(const unsigned char *ptr)
 			(unsigned int)ptr[2] * 0x10000 +
 			(unsigned int)ptr[3] * 0x1000000;
 }
+
+static bool in_bounds(unsigned long offset, unsigned long size,
+		unsigned long bound)
+{
+	if (offset > bound || size > bound) {
+		pr_err("%s: %lu or %lu > %lu\n", __func__, offset, size, bound);
+		return 0;
+	}
+
+	if (offset > (bound - size)) {
+		pr_err("%s: %lu > %lu - %lu\n", __func__, offset, size, bound);
+		return 0;
+	}
+
+	return 1;
+}
+
+#ifdef F51_DISCRETE_FORCE
+static int fwu_f51_force_data_init(void)
+{
+	int retval;
+	unsigned char query_count;
+	unsigned char packet_info;
+	unsigned char offset[2];
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	retval = synaptics_rmi4_reg_read(rmi4_data,
+			rmi4_data->f51_query_base_addr + 7,
+			offset,
+			sizeof(offset));
+	if (retval < 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to read force data offset\n",
+				__func__);
+		return retval;
+	}
+
+	fwu->cal_data_off = offset[0] | offset[1] << 8;
+
+	retval = synaptics_rmi4_reg_read(rmi4_data,
+			rmi4_data->f51_query_base_addr,
+			&query_count,
+			sizeof(query_count));
+	if (retval < 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to read number of F51 query registers\n",
+				__func__);
+		return retval;
+	}
+
+	if (query_count >= 10) {
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				rmi4_data->f51_query_base_addr + 9,
+				&packet_info,
+				sizeof(packet_info));
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to read F51 packet register info\n",
+					__func__);
+			return retval;
+		}
+
+		if (packet_info & MASK_1BIT) {
+			fwu->cal_packet_data_size = packet_info >> 1;
+			fwu->cal_packet_data_size *= 2;
+		} else {
+			fwu->cal_packet_data_size = 0;
+		}
+	} else {
+		fwu->cal_packet_data_size = 0;
+	}
+
+	fwu->cal_data_size = CAL_DATA_SIZE + fwu->cal_packet_data_size;
+	if (fwu->cal_data_size > fwu->cal_data_buf_size) {
+		kfree(fwu->cal_data);
+		fwu->cal_data_buf_size = fwu->cal_data_size;
+		fwu->cal_data = kmalloc(fwu->cal_data_buf_size, GFP_KERNEL);
+		if (!fwu->cal_data) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to alloc mem for fwu->cal_data\n",
+					__func__);
+			fwu->cal_data_buf_size = 0;
+			return -ENOMEM;
+		}
+	}
+
+	return 0;
+}
+#endif
 
 static int fwu_allocate_read_config_buf(unsigned int count)
 {
@@ -747,31 +930,38 @@ static int fwu_allocate_read_config_buf(unsigned int count)
 
 static void fwu_compare_partition_tables(void)
 {
-	if (fwu->phyaddr.ui_firmware != fwu->img.phyaddr.ui_firmware) {
-		fwu->new_partition_table = true;
-		return;
-	}
+	fwu->incompatible_partition_tables = false;
 
-	if (fwu->phyaddr.ui_config != fwu->img.phyaddr.ui_config) {
-		fwu->new_partition_table = true;
-		return;
-	}
+	if (fwu->phyaddr.bl_image != fwu->img.phyaddr.bl_image)
+		fwu->incompatible_partition_tables = true;
+	else if (fwu->phyaddr.lockdown != fwu->img.phyaddr.lockdown)
+		fwu->incompatible_partition_tables = true;
+	else if (fwu->phyaddr.bl_config != fwu->img.phyaddr.bl_config)
+		fwu->incompatible_partition_tables = true;
+	else if (fwu->phyaddr.utility_param != fwu->img.phyaddr.utility_param)
+		fwu->incompatible_partition_tables = true;
 
-	if (fwu->flash_properties.has_disp_config) {
-		if (fwu->phyaddr.dp_config != fwu->img.phyaddr.dp_config) {
-			fwu->new_partition_table = true;
-			return;
-		}
-	}
-
-	if (fwu->has_guest_code) {
-		if (fwu->phyaddr.guest_code != fwu->img.phyaddr.guest_code) {
-			fwu->new_partition_table = true;
-			return;
-		}
+	if (fwu->bl_version == BL_V7) {
+		if (fwu->phyaddr.fl_config != fwu->img.phyaddr.fl_config)
+			fwu->incompatible_partition_tables = true;
 	}
 
 	fwu->new_partition_table = false;
+
+	if (fwu->phyaddr.ui_firmware != fwu->img.phyaddr.ui_firmware)
+		fwu->new_partition_table = true;
+	else if (fwu->phyaddr.ui_config != fwu->img.phyaddr.ui_config)
+		fwu->new_partition_table = true;
+
+	if (fwu->flash_properties.has_disp_config) {
+		if (fwu->phyaddr.dp_config != fwu->img.phyaddr.dp_config)
+			fwu->new_partition_table = true;
+	}
+
+	if (fwu->has_guest_code) {
+		if (fwu->phyaddr.guest_code != fwu->img.phyaddr.guest_code)
+			fwu->new_partition_table = true;
+	}
 
 	return;
 }
@@ -822,9 +1012,18 @@ static void fwu_parse_partition_table(const unsigned char *partition_table,
 			break;
 		case BOOTLOADER_PARTITION:
 			blkcount->bl_image = partition_length;
+			phyaddr->bl_image = physical_address;
 			dev_dbg(rmi4_data->pdev->dev.parent,
-					"%s: Core config block count: %d\n",
-					__func__, blkcount->ui_config);
+					"%s: Bootloader block count: %d\n",
+					__func__, blkcount->bl_image);
+			blkcount->total_count += partition_length;
+			break;
+		case UTILITY_PARAMETER_PARTITION:
+			blkcount->utility_param = partition_length;
+			phyaddr->utility_param = physical_address;
+			dev_dbg(rmi4_data->pdev->dev.parent,
+					"%s: Utility parameter block count: %d\n",
+					__func__, blkcount->utility_param);
 			blkcount->total_count += partition_length;
 			break;
 		case DISPLAY_CONFIG_PARTITION:
@@ -853,6 +1052,7 @@ static void fwu_parse_partition_table(const unsigned char *partition_table,
 			break;
 		case GUEST_SERIALIZATION_PARTITION:
 			blkcount->pm_config = partition_length;
+			phyaddr->pm_config = physical_address;
 			dev_dbg(rmi4_data->pdev->dev.parent,
 					"%s: Guest serialization block count: %d\n",
 					__func__, blkcount->pm_config);
@@ -860,6 +1060,7 @@ static void fwu_parse_partition_table(const unsigned char *partition_table,
 			break;
 		case GLOBAL_PARAMETERS_PARTITION:
 			blkcount->bl_config = partition_length;
+			phyaddr->bl_config = physical_address;
 			dev_dbg(rmi4_data->pdev->dev.parent,
 					"%s: Global parameters block count: %d\n",
 					__func__, blkcount->bl_config);
@@ -867,6 +1068,7 @@ static void fwu_parse_partition_table(const unsigned char *partition_table,
 			break;
 		case DEVICE_CONFIG_PARTITION:
 			blkcount->lockdown = partition_length;
+			phyaddr->lockdown = physical_address;
 			dev_dbg(rmi4_data->pdev->dev.parent,
 					"%s: Device config block count: %d\n",
 					__func__, blkcount->lockdown);
@@ -878,7 +1080,42 @@ static void fwu_parse_partition_table(const unsigned char *partition_table,
 	return;
 }
 
-static void fwu_parse_image_header_10_bl_container(const unsigned char *image)
+static void fwu_parse_image_header_10_utility(const unsigned char *image)
+{
+	unsigned char ii;
+	unsigned char num_of_containers;
+	unsigned int addr;
+	unsigned int container_id;
+	unsigned int length;
+	const unsigned char *content;
+	struct container_descriptor *descriptor;
+
+	num_of_containers = fwu->img.utility.size / 4;
+
+	for (ii = 0; ii < num_of_containers; ii++) {
+		if (ii >= MAX_UTILITY_PARAMS)
+			continue;
+		addr = le_to_uint(fwu->img.utility.data + (ii * 4));
+		descriptor = (struct container_descriptor *)(image + addr);
+		container_id = descriptor->container_id[0] |
+				descriptor->container_id[1] << 8;
+		content = image + le_to_uint(descriptor->content_address);
+		length = le_to_uint(descriptor->content_length);
+		switch (container_id) {
+		case UTILITY_PARAMETER_CONTAINER:
+			fwu->img.utility_param[ii].data = content;
+			fwu->img.utility_param[ii].size = length;
+			fwu->img.utility_param_id[ii] = content[0];
+			break;
+		default:
+			break;
+		};
+	}
+
+	return;
+}
+
+static void fwu_parse_image_header_10_bootloader(const unsigned char *image)
 {
 	unsigned char ii;
 	unsigned char num_of_containers;
@@ -969,7 +1206,12 @@ static void fwu_parse_image_header_10(void)
 			fwu->img.bl_version = *content;
 			fwu->img.bootloader.data = content;
 			fwu->img.bootloader.size = length;
-			fwu_parse_image_header_10_bl_container(image);
+			fwu_parse_image_header_10_bootloader(image);
+			break;
+		case UTILITY_CONTAINER:
+			fwu->img.utility.data = content;
+			fwu->img.utility.size = length;
+			fwu_parse_image_header_10_utility(image);
 			break;
 		case GUEST_CODE_CONTAINER:
 			fwu->img.contains_guest_code = true;
@@ -1004,7 +1246,7 @@ static void fwu_parse_image_header_10(void)
 	return;
 }
 
-static void fwu_parse_image_header_05_06(void)
+static int fwu_parse_image_header_05_06(void)
 {
 	int retval;
 	const unsigned char *image;
@@ -1013,6 +1255,13 @@ static void fwu_parse_image_header_05_06(void)
 
 	image = fwu->image;
 	header = (struct image_header_05_06 *)image;
+
+	if (fwu->full_update_size < sizeof(*header)) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Image size too small\n",
+				__func__);
+		return -EINVAL;
+	}
 
 	fwu->img.checksum = le_to_uint(header->checksum);
 
@@ -1024,6 +1273,14 @@ static void fwu_parse_image_header_05_06(void)
 
 	fwu->img.ui_firmware.size = le_to_uint(header->firmware_size);
 	if (fwu->img.ui_firmware.size) {
+		if (!in_bounds(IMAGE_AREA_OFFSET,
+				fwu->img.ui_firmware.size,
+				fwu->full_update_size)) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: UI firmware size out of bounds\n",
+					__func__);
+			return -EINVAL;
+		}
 		fwu->img.ui_firmware.data = image + IMAGE_AREA_OFFSET;
 		if (fwu->img.contains_bootloader)
 			fwu->img.ui_firmware.data += fwu->img.bootloader_size;
@@ -1034,6 +1291,14 @@ static void fwu_parse_image_header_05_06(void)
 
 	fwu->img.ui_config.size = le_to_uint(header->config_size);
 	if (fwu->img.ui_config.size) {
+		if (!in_bounds(IMAGE_AREA_OFFSET + fwu->img.ui_firmware.size,
+				fwu->img.ui_config.size,
+				fwu->full_update_size)) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: UI config size out of bounds\n",
+					__func__);
+			return -EINVAL;
+		}
 		fwu->img.ui_config.data = fwu->img.ui_firmware.data +
 				fwu->img.ui_firmware.size;
 	}
@@ -1047,6 +1312,14 @@ static void fwu_parse_image_header_05_06(void)
 	if (fwu->img.contains_disp_config) {
 		fwu->img.disp_config_offset = le_to_uint(header->dsp_cfg_addr);
 		fwu->img.dp_config.size = le_to_uint(header->dsp_cfg_size);
+		if (!in_bounds(fwu->img.disp_config_offset,
+				fwu->img.dp_config.size,
+				fwu->full_update_size)) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Display config size out of bounds\n",
+					__func__);
+			return -EINVAL;
+		}
 		fwu->img.dp_config.data = image + fwu->img.disp_config_offset;
 	} else {
 		retval = secure_memcpy(fwu->img.cstmr_product_id,
@@ -1078,14 +1351,23 @@ static void fwu_parse_image_header_05_06(void)
 	}
 	fwu->img.product_id[PRODUCT_ID_SIZE] = 0;
 
+	if (!in_bounds(IMAGE_AREA_OFFSET - LOCKDOWN_SIZE,
+			LOCKDOWN_SIZE,
+			fwu->full_update_size)) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Lockdown size out of bounds\n",
+				__func__);
+		return -EINVAL;
+	}
 	fwu->img.lockdown.size = LOCKDOWN_SIZE;
 	fwu->img.lockdown.data = image + IMAGE_AREA_OFFSET - LOCKDOWN_SIZE;
 
-	return;
+	return 0;
 }
 
 static int fwu_parse_image_info(void)
 {
+	int retval;
 	struct image_header_10 *header;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
@@ -1099,7 +1381,9 @@ static int fwu_parse_image_info(void)
 		break;
 	case IMAGE_HEADER_VERSION_05:
 	case IMAGE_HEADER_VERSION_06:
-		fwu_parse_image_header_05_06();
+		retval = fwu_parse_image_header_05_06();
+		if (retval < 0)
+			return retval;
 		break;
 	default:
 		dev_err(rmi4_data->pdev->dev.parent,
@@ -1119,9 +1403,13 @@ static int fwu_parse_image_info(void)
 		fwu_parse_partition_table(fwu->img.fl_config.data,
 				&fwu->img.blkcount, &fwu->img.phyaddr);
 
+		if (fwu->img.blkcount.utility_param)
+			fwu->img.contains_utility_param = true;
+
 		fwu_compare_partition_tables();
 	} else {
 		fwu->new_partition_table = false;
+		fwu->incompatible_partition_tables = false;
 	}
 
 	return 0;
@@ -1154,10 +1442,18 @@ static int fwu_read_flash_status(void)
 	else if (fwu->bl_version == BL_V7 || fwu->bl_version == BL_V8)
 		fwu->flash_status = status & MASK_5BIT;
 
+	if (fwu->write_bootloader)
+		fwu->flash_status = 0x00;
+
 	if (fwu->flash_status != 0x00) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Flash status = %d, command = 0x%02x\n",
 				__func__, fwu->flash_status, fwu->command);
+	}
+
+	if (fwu->bl_version == BL_V7 || fwu->bl_version == BL_V8) {
+		if (fwu->flash_status == 0x08)
+			fwu->flash_status = 0x00;
 	}
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
@@ -1177,6 +1473,9 @@ static int fwu_read_flash_status(void)
 		fwu->command = command & MASK_6BIT;
 	else if (fwu->bl_version == BL_V7 || fwu->bl_version == BL_V8)
 		fwu->command = command;
+
+	if (fwu->write_bootloader)
+		fwu->command = 0x00;
 
 	return 0;
 }
@@ -1208,11 +1507,11 @@ static int fwu_wait_for_idle(int timeout_ms, bool poll)
 static int fwu_write_f34_v7_command_single_transaction(unsigned char cmd)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	struct f34_v7_data_1_5 data_1_5;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	memset(data_1_5.data, 0x00, sizeof(data_1_5.data));
 
@@ -1245,6 +1544,14 @@ static int fwu_write_f34_v7_command_single_transaction(unsigned char cmd)
 		data_1_5.partition_id = GUEST_CODE_PARTITION;
 		data_1_5.command = CMD_V7_ERASE;
 		break;
+	case CMD_ERASE_BOOTLOADER:
+		data_1_5.partition_id = BOOTLOADER_PARTITION;
+		data_1_5.command = CMD_V7_ERASE;
+		break;
+	case CMD_ERASE_UTILITY_PARAMETER:
+		data_1_5.partition_id = UTILITY_PARAMETER_PARTITION;
+		data_1_5.command = CMD_V7_ERASE;
+		break;
 	case CMD_ENABLE_FLASH_PROG:
 		data_1_5.partition_id = BOOTLOADER_PARTITION;
 		data_1_5.command = CMD_V7_ENTER_BL;
@@ -1255,7 +1562,7 @@ static int fwu_write_f34_v7_command_single_transaction(unsigned char cmd)
 	data_1_5.payload_1 = fwu->bootloader_id[1];
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.partition_id,
+			data_base + fwu->off.partition_id,
 			data_1_5.data,
 			sizeof(data_1_5.data));
 	if (retval < 0) {
@@ -1271,17 +1578,19 @@ static int fwu_write_f34_v7_command_single_transaction(unsigned char cmd)
 static int fwu_write_f34_v7_command(unsigned char cmd)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char command;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	switch (cmd) {
 	case CMD_WRITE_FW:
 	case CMD_WRITE_CONFIG:
 	case CMD_WRITE_LOCKDOWN:
 	case CMD_WRITE_GUEST_CODE:
+	case CMD_WRITE_BOOTLOADER:
+	case CMD_WRITE_UTILITY_PARAM:
 		command = CMD_V7_WRITE;
 		break;
 	case CMD_READ_CONFIG:
@@ -1296,6 +1605,8 @@ static int fwu_write_f34_v7_command(unsigned char cmd)
 	case CMD_ERASE_DISP_CONFIG:
 	case CMD_ERASE_FLASH_CONFIG:
 	case CMD_ERASE_GUEST_CODE:
+	case CMD_ERASE_BOOTLOADER:
+	case CMD_ERASE_UTILITY_PARAMETER:
 		command = CMD_V7_ERASE;
 		break;
 	case CMD_ENABLE_FLASH_PROG:
@@ -1318,6 +1629,8 @@ static int fwu_write_f34_v7_command(unsigned char cmd)
 	case CMD_ERASE_DISP_CONFIG:
 	case CMD_ERASE_FLASH_CONFIG:
 	case CMD_ERASE_GUEST_CODE:
+	case CMD_ERASE_BOOTLOADER:
+	case CMD_ERASE_UTILITY_PARAMETER:
 	case CMD_ENABLE_FLASH_PROG:
 		retval = fwu_write_f34_v7_command_single_transaction(cmd);
 		if (retval < 0)
@@ -1329,7 +1642,7 @@ static int fwu_write_f34_v7_command(unsigned char cmd)
 	};
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.flash_cmd,
+			data_base + fwu->off.flash_cmd,
 			&command,
 			sizeof(command));
 	if (retval < 0) {
@@ -1345,11 +1658,11 @@ static int fwu_write_f34_v7_command(unsigned char cmd)
 static int fwu_write_f34_v5v6_command(unsigned char cmd)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char command;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	switch (cmd) {
 	case CMD_IDLE:
@@ -1399,7 +1712,7 @@ static int fwu_write_f34_v5v6_command(unsigned char cmd)
 	case CMD_ERASE_GUEST_CODE:
 	case CMD_ENABLE_FLASH_PROG:
 		retval = synaptics_rmi4_reg_write(rmi4_data,
-				base + fwu->off.payload,
+				data_base + fwu->off.payload,
 				fwu->bootloader_id,
 				sizeof(fwu->bootloader_id));
 		if (retval < 0) {
@@ -1416,7 +1729,7 @@ static int fwu_write_f34_v5v6_command(unsigned char cmd)
 	fwu->command = command;
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.flash_cmd,
+			data_base + fwu->off.flash_cmd,
 			&command,
 			sizeof(command));
 	if (retval < 0) {
@@ -1444,11 +1757,11 @@ static int fwu_write_f34_command(unsigned char cmd)
 static int fwu_write_f34_v7_partition_id(unsigned char cmd)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char partition;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	switch (cmd) {
 	case CMD_WRITE_FW:
@@ -1466,12 +1779,20 @@ static int fwu_write_f34_v7_partition_id(unsigned char cmd)
 			partition = GLOBAL_PARAMETERS_PARTITION;
 		else if (fwu->config_area == FLASH_CONFIG_AREA)
 			partition = FLASH_CONFIG_PARTITION;
+		else if (fwu->config_area == UPP_AREA)
+			partition = UTILITY_PARAMETER_PARTITION;
 		break;
 	case CMD_WRITE_LOCKDOWN:
 		partition = DEVICE_CONFIG_PARTITION;
 		break;
 	case CMD_WRITE_GUEST_CODE:
 		partition = GUEST_CODE_PARTITION;
+		break;
+	case CMD_WRITE_BOOTLOADER:
+		partition = BOOTLOADER_PARTITION;
+		break;
+	case CMD_WRITE_UTILITY_PARAM:
+		partition = UTILITY_PARAMETER_PARTITION;
 		break;
 	case CMD_ERASE_ALL:
 		partition = CORE_CODE_PARTITION;
@@ -1491,6 +1812,9 @@ static int fwu_write_f34_v7_partition_id(unsigned char cmd)
 	case CMD_ERASE_GUEST_CODE:
 		partition = GUEST_CODE_PARTITION;
 		break;
+	case CMD_ERASE_BOOTLOADER:
+		partition = BOOTLOADER_PARTITION;
+		break;
 	case CMD_ENABLE_FLASH_PROG:
 		partition = BOOTLOADER_PARTITION;
 		break;
@@ -1502,7 +1826,7 @@ static int fwu_write_f34_v7_partition_id(unsigned char cmd)
 	};
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.partition_id,
+			data_base + fwu->off.partition_id,
 			&partition,
 			sizeof(partition));
 	if (retval < 0) {
@@ -1530,12 +1854,12 @@ static int fwu_write_f34_partition_id(unsigned char cmd)
 static int fwu_read_f34_v7_partition_table(unsigned char *partition_table)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char length[2];
 	unsigned short block_number = 0;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	fwu->config_area = FLASH_CONFIG_AREA;
 
@@ -1544,7 +1868,7 @@ static int fwu_read_f34_v7_partition_table(unsigned char *partition_table)
 		return retval;
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.block_number,
+			data_base + fwu->off.block_number,
 			(unsigned char *)&block_number,
 			sizeof(block_number));
 	if (retval < 0) {
@@ -1558,7 +1882,7 @@ static int fwu_read_f34_v7_partition_table(unsigned char *partition_table)
 	length[1] = (unsigned char)(fwu->flash_config_length >> 8);
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.transfer_length,
+			data_base + fwu->off.transfer_length,
 			length,
 			sizeof(length));
 	if (retval < 0) {
@@ -1585,7 +1909,7 @@ static int fwu_read_f34_v7_partition_table(unsigned char *partition_table)
 	}
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base + fwu->off.payload,
+			data_base + fwu->off.payload,
 			partition_table,
 			fwu->partition_table_bytes);
 	if (retval < 0) {
@@ -1602,7 +1926,7 @@ static int fwu_read_f34_v7_queries(void)
 {
 	int retval;
 	unsigned char ii;
-	unsigned char base;
+	unsigned char query_base;
 	unsigned char index;
 	unsigned char offset;
 	unsigned char *ptable;
@@ -1610,10 +1934,10 @@ static int fwu_read_f34_v7_queries(void)
 	struct f34_v7_query_1_7 query_1_7;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.query_base_addr;
+	query_base = fwu->f34_fd.query_base_addr;
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base,
+			query_base,
 			query_0.data,
 			sizeof(query_0.data));
 	if (retval < 0) {
@@ -1626,7 +1950,7 @@ static int fwu_read_f34_v7_queries(void)
 	offset = query_0.subpacket_1_size + 1;
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base + offset,
+			query_base + offset,
 			query_1_7.data,
 			sizeof(query_1_7.data));
 	if (retval < 0) {
@@ -1713,6 +2037,11 @@ static int fwu_read_f34_v7_queries(void)
 	else
 		fwu->has_guest_code = 0;
 
+	if (fwu->blkcount.utility_param)
+		fwu->has_utility_param = 1;
+	else
+		fwu->has_utility_param = 0;
+
 	kfree(ptable);
 
 	return 0;
@@ -1722,15 +2051,15 @@ static int fwu_read_f34_v5v6_queries(void)
 {
 	int retval;
 	unsigned char count;
-	unsigned char base;
+	unsigned char query_base;
 	unsigned char buf[10];
 	struct f34_v5v6_flash_properties_2 properties_2;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.query_base_addr;
+	query_base = fwu->f34_fd.query_base_addr;
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base + V5V6_BOOTLOADER_ID_OFFSET,
+			query_base + V5V6_BOOTLOADER_ID_OFFSET,
 			fwu->bootloader_id,
 			sizeof(fwu->bootloader_id));
 	if (retval < 0) {
@@ -1757,7 +2086,7 @@ static int fwu_read_f34_v5v6_queries(void)
 	}
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base + fwu->off.block_size,
+			query_base + fwu->off.block_size,
 			buf,
 			2);
 	if (retval < 0) {
@@ -1778,7 +2107,7 @@ static int fwu_read_f34_v5v6_queries(void)
 	}
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base + fwu->off.properties,
+			query_base + fwu->off.properties,
 			fwu->flash_properties.data,
 			sizeof(fwu->flash_properties.data));
 	if (retval < 0) {
@@ -1800,7 +2129,7 @@ static int fwu_read_f34_v5v6_queries(void)
 		count += 2;
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base + fwu->off.block_count,
+			query_base + fwu->off.block_count,
 			buf,
 			count);
 	if (retval < 0) {
@@ -1832,7 +2161,7 @@ static int fwu_read_f34_v5v6_queries(void)
 
 	if (fwu->flash_properties.has_query4) {
 		retval = synaptics_rmi4_reg_read(rmi4_data,
-				base + fwu->off.properties_2,
+				query_base + fwu->off.properties_2,
 				properties_2.data,
 				sizeof(properties_2.data));
 		if (retval < 0) {
@@ -1844,7 +2173,7 @@ static int fwu_read_f34_v5v6_queries(void)
 
 		if (properties_2.has_guest_code) {
 			retval = synaptics_rmi4_reg_read(rmi4_data,
-					base + fwu->off.gc_block_count,
+					query_base + fwu->off.gc_block_count,
 					buf,
 					2);
 			if (retval < 0) {
@@ -1858,6 +2187,8 @@ static int fwu_read_f34_v5v6_queries(void)
 			fwu->has_guest_code = true;
 		}
 	}
+
+	fwu->has_utility_param = false;
 
 	return 0;
 }
@@ -1881,22 +2212,24 @@ static int fwu_write_f34_v7_blocks(unsigned char *block_ptr,
 		unsigned short block_cnt, unsigned char command)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char length[2];
 	unsigned short transfer;
-	unsigned short max_transfer;
 	unsigned short remaining = block_cnt;
 	unsigned short block_number = 0;
+	unsigned short left_bytes;
+	unsigned short write_size;
+	unsigned short max_write_size;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	retval = fwu_write_f34_partition_id(command);
 	if (retval < 0)
 		return retval;
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.block_number,
+			data_base + fwu->off.block_number,
 			(unsigned char *)&block_number,
 			sizeof(block_number));
 	if (retval < 0) {
@@ -1906,14 +2239,9 @@ static int fwu_write_f34_v7_blocks(unsigned char *block_ptr,
 		return retval;
 	}
 
-	if (fwu->payload_length > (PAGE_SIZE / fwu->block_size))
-		max_transfer = PAGE_SIZE / fwu->block_size;
-	else
-		max_transfer = fwu->payload_length;
-
 	do {
-		if (remaining / max_transfer)
-			transfer = max_transfer;
+		if (remaining / fwu->payload_length)
+			transfer = fwu->payload_length;
 		else
 			transfer = remaining;
 
@@ -1921,12 +2249,12 @@ static int fwu_write_f34_v7_blocks(unsigned char *block_ptr,
 		length[1] = (unsigned char)(transfer >> 8);
 
 		retval = synaptics_rmi4_reg_write(rmi4_data,
-				base + fwu->off.transfer_length,
+				data_base + fwu->off.transfer_length,
 				length,
 				sizeof(length));
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to write transfer length (%d blocks remaining)\n",
+					"%s: Failed to write transfer length (remaining = %d)\n",
 					__func__, remaining);
 			return retval;
 		}
@@ -1934,31 +2262,53 @@ static int fwu_write_f34_v7_blocks(unsigned char *block_ptr,
 		retval = fwu_write_f34_command(command);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to write command (%d blocks remaining)\n",
+					"%s: Failed to write command (remaining = %d)\n",
 					__func__, remaining);
 			return retval;
 		}
 
-		retval = synaptics_rmi4_reg_write(rmi4_data,
-				base + fwu->off.payload,
-				block_ptr,
-				transfer * fwu->block_size);
-		if (retval < 0) {
-			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to write block data (%d blocks remaining)\n",
-					__func__, remaining);
-			return retval;
-		}
+#ifdef MAX_WRITE_SIZE
+		max_write_size = MAX_WRITE_SIZE;
+		if (max_write_size >= transfer * fwu->block_size)
+			max_write_size = transfer * fwu->block_size;
+		else if (max_write_size > fwu->block_size)
+			max_write_size -= max_write_size % fwu->block_size;
+		else
+			max_write_size = fwu->block_size;
+#else
+		max_write_size = transfer * fwu->block_size;
+#endif
+		left_bytes = transfer * fwu->block_size;
+
+		do {
+			if (left_bytes / max_write_size)
+				write_size = max_write_size;
+			else
+				write_size = left_bytes;
+
+			retval = synaptics_rmi4_reg_write(rmi4_data,
+					data_base + fwu->off.payload,
+					block_ptr,
+					write_size);
+			if (retval < 0) {
+				dev_err(rmi4_data->pdev->dev.parent,
+						"%s: Failed to write block data (remaining = %d)\n",
+						__func__, remaining);
+				return retval;
+			}
+
+			block_ptr += write_size;
+			left_bytes -= write_size;
+		} while (left_bytes);
 
 		retval = fwu_wait_for_idle(WRITE_WAIT_MS, false);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to wait for idle status (%d blocks remaining)\n",
+					"%s: Failed to wait for idle status (remaining = %d)\n",
 					__func__, remaining);
 			return retval;
 		}
 
-		block_ptr += (transfer * fwu->block_size);
 		remaining -= transfer;
 	} while (remaining);
 
@@ -1969,17 +2319,17 @@ static int fwu_write_f34_v5v6_blocks(unsigned char *block_ptr,
 		unsigned short block_cnt, unsigned char command)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char block_number[] = {0, 0};
 	unsigned short blk;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	block_number[1] |= (fwu->config_area << 5);
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.block_number,
+			data_base + fwu->off.block_number,
 			block_number,
 			sizeof(block_number));
 	if (retval < 0) {
@@ -1991,7 +2341,7 @@ static int fwu_write_f34_v5v6_blocks(unsigned char *block_ptr,
 
 	for (blk = 0; blk < block_cnt; blk++) {
 		retval = synaptics_rmi4_reg_write(rmi4_data,
-				base + fwu->off.payload,
+				data_base + fwu->off.payload,
 				block_ptr,
 				fwu->block_size);
 		if (retval < 0) {
@@ -2040,23 +2390,22 @@ static int fwu_read_f34_v7_blocks(unsigned short block_cnt,
 		unsigned char command)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char length[2];
 	unsigned short transfer;
-	unsigned short max_transfer;
 	unsigned short remaining = block_cnt;
 	unsigned short block_number = 0;
 	unsigned short index = 0;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	retval = fwu_write_f34_partition_id(command);
 	if (retval < 0)
 		return retval;
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.block_number,
+			data_base + fwu->off.block_number,
 			(unsigned char *)&block_number,
 			sizeof(block_number));
 	if (retval < 0) {
@@ -2066,14 +2415,9 @@ static int fwu_read_f34_v7_blocks(unsigned short block_cnt,
 		return retval;
 	}
 
-	if (fwu->payload_length > (PAGE_SIZE / fwu->block_size))
-		max_transfer = PAGE_SIZE / fwu->block_size;
-	else
-		max_transfer = fwu->payload_length;
-
 	do {
-		if (remaining / max_transfer)
-			transfer = max_transfer;
+		if (remaining / fwu->payload_length)
+			transfer = fwu->payload_length;
 		else
 			transfer = remaining;
 
@@ -2081,12 +2425,12 @@ static int fwu_read_f34_v7_blocks(unsigned short block_cnt,
 		length[1] = (unsigned char)(transfer >> 8);
 
 		retval = synaptics_rmi4_reg_write(rmi4_data,
-				base + fwu->off.transfer_length,
+				data_base + fwu->off.transfer_length,
 				length,
 				sizeof(length));
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to write transfer length (%d blocks remaining)\n",
+					"%s: Failed to write transfer length (remaining = %d)\n",
 					__func__, remaining);
 			return retval;
 		}
@@ -2094,7 +2438,7 @@ static int fwu_read_f34_v7_blocks(unsigned short block_cnt,
 		retval = fwu_write_f34_command(command);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to write command (%d blocks remaining)\n",
+					"%s: Failed to write command (remaining = %d)\n",
 					__func__, remaining);
 			return retval;
 		}
@@ -2102,18 +2446,18 @@ static int fwu_read_f34_v7_blocks(unsigned short block_cnt,
 		retval = fwu_wait_for_idle(WRITE_WAIT_MS, false);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to wait for idle status (%d blocks remaining)\n",
+					"%s: Failed to wait for idle status (remaining = %d)\n",
 					__func__, remaining);
 			return retval;
 		}
 
 		retval = synaptics_rmi4_reg_read(rmi4_data,
-				base + fwu->off.payload,
+				data_base + fwu->off.payload,
 				&fwu->read_config_buf[index],
 				transfer * fwu->block_size);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to read block data (%d blocks remaining)\n",
+					"%s: Failed to read block data (remaining = %d)\n",
 					__func__, remaining);
 			return retval;
 		}
@@ -2129,18 +2473,18 @@ static int fwu_read_f34_v5v6_blocks(unsigned short block_cnt,
 		unsigned char command)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char block_number[] = {0, 0};
 	unsigned short blk;
 	unsigned short index = 0;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f34_fd.data_base_addr;
+	data_base = fwu->f34_fd.data_base_addr;
 
 	block_number[1] |= (fwu->config_area << 5);
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + fwu->off.block_number,
+			data_base + fwu->off.block_number,
 			block_number,
 			sizeof(block_number));
 	if (retval < 0) {
@@ -2168,7 +2512,7 @@ static int fwu_read_f34_v5v6_blocks(unsigned short block_cnt,
 		}
 
 		retval = synaptics_rmi4_reg_read(rmi4_data,
-				base + fwu->off.payload,
+				data_base + fwu->off.payload,
 				&fwu->read_config_buf[index],
 				fwu->block_size);
 		if (retval < 0) {
@@ -2280,7 +2624,7 @@ static enum flash_area fwu_go_nogo(void)
 	}
 
 	/* Update both UI and config if device is in bootloader mode */
-	if (fwu->in_bl_mode) {
+	if (fwu->bl_mode_device) {
 		flash_area = UI_FIRMWARE;
 		goto exit;
 	}
@@ -2440,6 +2784,8 @@ static int fwu_scan_pdt(void)
 						rmi_fd.ctrl_base_addr;
 				fwu->f35_fd.data_base_addr =
 						rmi_fd.data_base_addr;
+				fwu->f35_fd.cmd_base_addr =
+						rmi_fd.cmd_base_addr;
 				break;
 			}
 		} else {
@@ -2667,16 +3013,6 @@ static int fwu_check_guest_code_size(void)
 	return 0;
 }
 
-static int fwu_write_firmware(void)
-{
-	unsigned short firmware_block_count;
-
-	firmware_block_count = fwu->img.ui_firmware.size / fwu->block_size;
-
-	return fwu_write_f34_blocks((unsigned char *)fwu->img.ui_firmware.data,
-			firmware_block_count, CMD_WRITE_FW);
-}
-
 static int fwu_erase_configuration(void)
 {
 	int retval;
@@ -2698,6 +3034,20 @@ static int fwu_erase_configuration(void)
 		if (retval < 0)
 			return retval;
 		break;
+	case FLASH_CONFIG_AREA:
+		retval = fwu_write_f34_command(CMD_ERASE_FLASH_CONFIG);
+		if (retval < 0)
+			return retval;
+		break;
+	case UPP_AREA:
+		retval = fwu_write_f34_command(CMD_ERASE_UTILITY_PARAMETER);
+		if (retval < 0)
+			return retval;
+	default:
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Invalid config area\n",
+				__func__);
+		return -EINVAL;
 	}
 
 	dev_dbg(rmi4_data->pdev->dev.parent,
@@ -2713,6 +3063,30 @@ static int fwu_erase_configuration(void)
 			__func__);
 
 	return retval;
+}
+
+static int fwu_erase_bootloader(void)
+{
+	int retval;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	retval = fwu_write_f34_command(CMD_ERASE_BOOTLOADER);
+	if (retval < 0)
+		return retval;
+
+	dev_dbg(rmi4_data->pdev->dev.parent,
+			"%s: Erase command written\n",
+			__func__);
+
+	retval = fwu_wait_for_idle(ERASE_WAIT_MS, false);
+	if (retval < 0)
+		return retval;
+
+	dev_dbg(rmi4_data->pdev->dev.parent,
+			"%s: Idle status detected\n",
+			__func__);
+
+	return 0;
 }
 
 static int fwu_erase_guest_code(void)
@@ -2789,19 +3163,130 @@ static int fwu_erase_all(void)
 			return 0;
 	}
 
-	if (fwu->flash_properties.has_disp_config &&
-			fwu->img.contains_disp_config) {
+	if (fwu->flash_properties.has_disp_config) {
 		fwu->config_area = DP_CONFIG_AREA;
 		retval = fwu_erase_configuration();
 		if (retval < 0)
 			return retval;
 	}
 
-	if (fwu->has_guest_code && fwu->img.contains_guest_code) {
+	if (fwu->has_guest_code) {
 		retval = fwu_erase_guest_code();
 		if (retval < 0)
 			return retval;
 	}
+
+	return 0;
+}
+
+static int fwu_write_firmware(void)
+{
+	unsigned short firmware_block_count;
+
+	firmware_block_count = fwu->img.ui_firmware.size / fwu->block_size;
+
+	return fwu_write_f34_blocks((unsigned char *)fwu->img.ui_firmware.data,
+			firmware_block_count, CMD_WRITE_FW);
+}
+
+static int fwu_write_bootloader(void)
+{
+	int retval;
+	unsigned short bootloader_block_count;
+
+	bootloader_block_count = fwu->img.bl_image.size / fwu->block_size;
+
+	fwu->write_bootloader = true;
+	retval = fwu_write_f34_blocks((unsigned char *)fwu->img.bl_image.data,
+			bootloader_block_count, CMD_WRITE_BOOTLOADER);
+	fwu->write_bootloader = false;
+
+	return retval;
+}
+
+static int fwu_write_utility_parameter(void)
+{
+	int retval;
+	unsigned char ii;
+	unsigned char checksum_array[4];
+	unsigned char *pbuf;
+	unsigned short remaining_size;
+	unsigned short utility_param_size;
+	unsigned long checksum;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	utility_param_size = fwu->blkcount.utility_param * fwu->block_size;
+	retval = fwu_allocate_read_config_buf(utility_param_size);
+	if (retval < 0)
+		return retval;
+	memset(fwu->read_config_buf, 0x00, utility_param_size);
+
+	pbuf = fwu->read_config_buf;
+	remaining_size = utility_param_size - 4;
+
+	for (ii = 0; ii < MAX_UTILITY_PARAMS; ii++) {
+		if (fwu->img.utility_param_id[ii] == UNUSED)
+			continue;
+
+#ifdef F51_DISCRETE_FORCE
+		if (fwu->img.utility_param_id[ii] == FORCE_PARAMETER) {
+			if (fwu->bl_mode_device) {
+				dev_info(rmi4_data->pdev->dev.parent,
+						"%s: Device in bootloader mode, skipping calibration data restoration\n",
+						__func__);
+				goto image_param;
+			}
+			retval = secure_memcpy(&(pbuf[4]),
+					remaining_size - 4,
+					fwu->cal_data,
+					fwu->cal_data_buf_size,
+					fwu->cal_data_size);
+			if (retval < 0) {
+				dev_err(rmi4_data->pdev->dev.parent,
+						"%s: Failed to copy force calibration data\n",
+						__func__);
+				return retval;
+			}
+			pbuf[0] = FORCE_PARAMETER;
+			pbuf[1] = 0x00;
+			pbuf[2] = (4 + fwu->cal_data_size) / 2;
+			pbuf += (fwu->cal_data_size + 4);
+			remaining_size -= (fwu->cal_data_size + 4);
+			continue;
+		}
+image_param:
+#endif
+
+		retval = secure_memcpy(pbuf,
+				remaining_size,
+				fwu->img.utility_param[ii].data,
+				fwu->img.utility_param[ii].size,
+				fwu->img.utility_param[ii].size);
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to copy utility parameter data\n",
+					__func__);
+			return retval;
+		}
+		pbuf += fwu->img.utility_param[ii].size;
+		remaining_size -= fwu->img.utility_param[ii].size;
+	}
+
+	calculate_checksum((unsigned short *)fwu->read_config_buf,
+			((utility_param_size - 4) / 2),
+			&checksum);
+
+	convert_to_little_endian(checksum_array, checksum);
+
+	fwu->read_config_buf[utility_param_size - 4] = checksum_array[0];
+	fwu->read_config_buf[utility_param_size - 3] = checksum_array[1];
+	fwu->read_config_buf[utility_param_size - 2] = checksum_array[2];
+	fwu->read_config_buf[utility_param_size - 1] = checksum_array[3];
+
+	retval = fwu_write_f34_blocks((unsigned char *)fwu->read_config_buf,
+			fwu->blkcount.utility_param, CMD_WRITE_UTILITY_PARAM);
+	if (retval < 0)
+		return retval;
 
 	return 0;
 }
@@ -2861,21 +3346,9 @@ static int fwu_write_flash_configuration(void)
 		return -EINVAL;
 	}
 
-	retval = fwu_write_f34_command(CMD_ERASE_FLASH_CONFIG);
+	retval = fwu_erase_configuration();
 	if (retval < 0)
 		return retval;
-
-	dev_dbg(rmi4_data->pdev->dev.parent,
-			"%s: Erase flash configuration command written\n",
-			__func__);
-
-	retval = fwu_wait_for_idle(ERASE_WAIT_MS, false);
-	if (retval < 0)
-		return retval;
-
-	dev_dbg(rmi4_data->pdev->dev.parent,
-			"%s: Idle status detected\n",
-			__func__);
 
 	retval = fwu_write_configuration();
 	if (retval < 0)
@@ -2974,9 +3447,73 @@ static int fwu_write_partition_table_v7(void)
 	return 0;
 }
 
+static int fwu_write_bl_area_v7(void)
+{
+	int retval;
+	bool has_utility_param;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	has_utility_param = fwu->has_utility_param;
+
+	if (fwu->has_utility_param) {
+		fwu->config_area = UPP_AREA;
+		retval = fwu_erase_configuration();
+		if (retval < 0)
+			return retval;
+	}
+
+	fwu->config_area = BL_CONFIG_AREA;
+	retval = fwu_erase_configuration();
+	if (retval < 0)
+		return retval;
+
+	fwu->config_area = FLASH_CONFIG_AREA;
+	retval = fwu_erase_configuration();
+	if (retval < 0)
+		return retval;
+
+	retval = fwu_erase_bootloader();
+	if (retval < 0)
+		return retval;
+
+	retval = fwu_write_bootloader();
+	if (retval < 0)
+		return retval;
+
+	msleep(rmi4_data->hw_if->board_data->reset_delay_ms);
+	rmi4_data->reset_device(rmi4_data, false);
+
+	fwu->config_area = FLASH_CONFIG_AREA;
+	fwu->config_data = fwu->img.fl_config.data;
+	fwu->config_size = fwu->img.fl_config.size;
+	fwu->config_block_count = fwu->config_size / fwu->block_size;
+	retval = fwu_write_configuration();
+	if (retval < 0)
+		return retval;
+	rmi4_data->reset_device(rmi4_data, false);
+
+	fwu->config_area = BL_CONFIG_AREA;
+	fwu->config_data = fwu->img.bl_config.data;
+	fwu->config_size = fwu->img.bl_config.size;
+	fwu->config_block_count = fwu->config_size / fwu->block_size;
+	retval = fwu_write_configuration();
+	if (retval < 0)
+		return retval;
+
+	if (fwu->img.contains_utility_param) {
+		retval = fwu_write_utility_parameter();
+		if (retval < 0)
+			return retval;
+	}
+
+	return 0;
+}
+
 static int fwu_do_reflash(void)
 {
 	int retval;
+	bool do_bl_update = false;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
 	if (!fwu->new_partition_table) {
 		retval = fwu_check_ui_firmware_size();
@@ -3005,11 +3542,40 @@ static int fwu_do_reflash(void)
 			return retval;
 	}
 
+	if (!fwu->has_utility_param && fwu->img.contains_utility_param) {
+		if (fwu->bl_version == BL_V7 || fwu->bl_version == BL_V8)
+			do_bl_update = true;
+	}
+
+	if (fwu->has_utility_param && !fwu->img.contains_utility_param) {
+		if (fwu->bl_version == BL_V7 || fwu->bl_version == BL_V8)
+			do_bl_update = true;
+	}
+
+	if (!do_bl_update && fwu->incompatible_partition_tables) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Incompatible partition tables\n",
+				__func__);
+		return -EINVAL;
+	} else if (!do_bl_update && fwu->new_partition_table) {
+		if (!fwu->force_update) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Partition table mismatch\n",
+					__func__);
+			return -EINVAL;
+		}
+	}
+
 	retval = fwu_erase_all();
 	if (retval < 0)
 		return retval;
 
-	if (fwu->bl_version == BL_V7 && fwu->new_partition_table) {
+	if (do_bl_update) {
+		retval = fwu_write_bl_area_v7();
+		if (retval < 0)
+			return retval;
+		pr_notice("%s: Bootloader area programmed\n", __func__);
+	} else if (fwu->bl_version == BL_V7 && fwu->new_partition_table) {
 		retval = fwu_write_partition_table_v7();
 		if (retval < 0)
 			return retval;
@@ -3089,6 +3655,15 @@ static int fwu_do_read_config(void)
 		}
 		block_count = fwu->blkcount.bl_config;
 		break;
+	case UPP_AREA:
+		if (!fwu->has_utility_param) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Utility parameter not supported\n",
+					__func__);
+			return -EINVAL;
+		}
+		block_count = fwu->blkcount.utility_param;
+		break;
 	default:
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Invalid config area\n",
@@ -3105,13 +3680,13 @@ static int fwu_do_read_config(void)
 
 	mutex_lock(&rmi4_data->rmi4_exp_init_mutex);
 
-	config_area = fwu->config_area;
-
-	retval = fwu_enter_flash_prog();
-	if (retval < 0)
-		goto exit;
-
-	fwu->config_area = config_area;
+	if (fwu->bl_version == BL_V5 || fwu->bl_version == BL_V6) {
+		config_area = fwu->config_area;
+		retval = fwu_enter_flash_prog();
+		fwu->config_area = config_area;
+		if (retval < 0)
+			goto exit;
+	}
 
 	fwu->config_size = fwu->block_size * block_count;
 
@@ -3122,7 +3697,8 @@ static int fwu_do_read_config(void)
 	retval = fwu_read_f34_blocks(block_count, CMD_READ_CONFIG);
 
 exit:
-	rmi4_data->reset_device(rmi4_data, false);
+	if (fwu->bl_version == BL_V5 || fwu->bl_version == BL_V6)
+		rmi4_data->reset_device(rmi4_data, false);
 
 	mutex_unlock(&rmi4_data->rmi4_exp_init_mutex);
 
@@ -3202,6 +3778,68 @@ static int fwu_do_lockdown_v5v6(void)
 
 	return retval;
 }
+
+#ifdef F51_DISCRETE_FORCE
+static int fwu_do_restore_f51_cal_data(void)
+{
+	int retval;
+	unsigned char checksum_array[4];
+	unsigned short block_count;
+	unsigned long checksum;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	block_count = fwu->blkcount.ui_config;
+	fwu->config_size = fwu->block_size * block_count;
+	fwu->config_area = UI_CONFIG_AREA;
+
+	retval = fwu_allocate_read_config_buf(fwu->config_size);
+	if (retval < 0)
+		return retval;
+
+	retval = fwu_read_f34_blocks(block_count, CMD_READ_CONFIG);
+	if (retval < 0)
+		return retval;
+
+	retval = secure_memcpy(&fwu->read_config_buf[fwu->cal_data_off],
+			fwu->cal_data_size, fwu->cal_data,
+			fwu->cal_data_buf_size, fwu->cal_data_size);
+	if (retval < 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to restore calibration data\n",
+				__func__);
+		return retval;
+	}
+
+	calculate_checksum((unsigned short *)fwu->read_config_buf,
+			((fwu->config_size - 4) / 2),
+			&checksum);
+
+	convert_to_little_endian(checksum_array, checksum);
+
+	fwu->read_config_buf[fwu->config_size - 4] = checksum_array[0];
+	fwu->read_config_buf[fwu->config_size - 3] = checksum_array[1];
+	fwu->read_config_buf[fwu->config_size - 2] = checksum_array[2];
+	fwu->read_config_buf[fwu->config_size - 1] = checksum_array[3];
+
+	retval = fwu_enter_flash_prog();
+	if (retval < 0)
+		return retval;
+
+	fwu->config_area = UI_CONFIG_AREA;
+	fwu->config_data = fwu->read_config_buf;
+	fwu->config_block_count = fwu->config_size / fwu->block_size;
+
+	retval = fwu_erase_configuration();
+	if (retval < 0)
+		return retval;
+
+	retval = fwu_write_configuration();
+	if (retval < 0)
+		return retval;
+
+	return 0;
+}
+#endif
 
 #ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_FW_UPDATE_EXTRA_SYSFS
 static int fwu_start_write_guest_code(void)
@@ -3411,13 +4049,40 @@ exit:
 }
 #endif
 
-static int fwu_start_reflash(void)
+static int fwu_do_update_config_id(void)
+{
+	int retval = 0;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	pr_notice("%s: Start of config id updating process\n", __func__);
+	retval = fwu_get_device_config_id();
+	if (retval < 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to read device config ID (code %d).\n",
+				__func__, retval);
+	}
+	pr_notice("%s: End of config id updating process\n", __func__);
+
+	return retval;
+}
+
+static int fwu_start_reflash(bool auto_fw_update)
 {
 	int retval = 0;
 	enum flash_area flash_area;
+	bool do_rebuild = false;
 	const struct firmware *fw_entry = NULL;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
-	const unsigned char *image_name;
+	struct synaptics_rmi4_device_info *rmi;
+	unsigned char config_id[32];
+	unsigned char buf[256];
+	unsigned char config_id_size;
+	unsigned char ii;
+	unsigned long device_config_ver;
+	ssize_t ret = 0;
+	int count = 0;
+
+	rmi = &(rmi4_data->rmi4_mod_info);
 
 	if (rmi4_data->sensor_sleep) {
 		dev_err(rmi4_data->pdev->dev.parent,
@@ -3433,14 +4098,9 @@ static int fwu_start_reflash(void)
 	pr_notice("%s: Start of reflash process\n", __func__);
 
 	if (fwu->image == NULL) {
-		if (rmi4_data->hw_if->board_data->fw_name)
-			image_name = rmi4_data->hw_if->board_data->fw_name;
-		else
-			image_name = FW_IMAGE_NAME;
-
 		retval = secure_memcpy(fwu->image_name, MAX_IMAGE_NAME_LEN,
-				image_name, strlen(image_name),
-				strlen(image_name));
+				FW_IMAGE_NAME, sizeof(FW_IMAGE_NAME),
+				sizeof(FW_IMAGE_NAME));
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
 					"%s: Failed to copy image file name\n",
@@ -3466,6 +4126,7 @@ static int fwu_start_reflash(void)
 				__func__, (unsigned int)fw_entry->size);
 
 		fwu->image = fw_entry->data;
+		fwu->full_update_size = fw_entry->size;
 	}
 
 	retval = fwu_parse_image_info();
@@ -3488,25 +4149,38 @@ static int fwu_start_reflash(void)
 		goto exit;
 	}
 
-	if (!fwu->force_update && fwu->new_partition_table) {
-		dev_err(rmi4_data->pdev->dev.parent,
-				"%s: Partition table mismatch\n",
-				__func__);
-		retval = -EINVAL;
-		goto exit;
-	}
-
 	retval = fwu_read_flash_status();
 	if (retval < 0)
 		goto exit;
 
 	if (fwu->in_bl_mode) {
+		fwu->bl_mode_device = true;
 		dev_info(rmi4_data->pdev->dev.parent,
 				"%s: Device in bootloader mode\n",
 				__func__);
+	} else {
+		fwu->bl_mode_device = false;
 	}
 
 	flash_area = fwu_go_nogo();
+
+	if(auto_fw_update){
+		config_id_size = synaptics_get_config_id(config_id);
+		memset(buf, 0x00, sizeof(buf));
+		for (ii = 0, count = 0; ii < config_id_size; ii++) {
+			count += scnprintf(buf + count, PAGE_SIZE - count,
+					"%02x",config_id[ii]);
+		}
+
+		ret = kstrtoul(buf, 16, &device_config_ver);
+		if (ret < 0){
+			pr_err("%s: Not firmware update, because firmware version read fail.\n", __func__ );
+			flash_area = NONE;
+		} else if( device_config_ver == 0x0022 ){
+			pr_err("%s: Not firmware update, because firmware version = 0x%04lx\n", __func__, device_config_ver );
+			flash_area = NONE;
+		}
+	}
 
 	if (flash_area != NONE) {
 		retval = fwu_enter_flash_prog();
@@ -3516,12 +4190,62 @@ static int fwu_start_reflash(void)
 		}
 	}
 
+#ifdef F51_DISCRETE_FORCE
+	if (flash_area != NONE && !fwu->bl_mode_device) {
+		fwu->config_size = fwu->block_size * fwu->blkcount.ui_config;
+		fwu->config_area = UI_CONFIG_AREA;
+
+		retval = fwu_allocate_read_config_buf(fwu->config_size);
+		if (retval < 0) {
+			rmi4_data->reset_device(rmi4_data, false);
+			goto exit;
+		}
+
+		retval = fwu_read_f34_blocks(fwu->blkcount.ui_config,
+				CMD_READ_CONFIG);
+		if (retval < 0) {
+			rmi4_data->reset_device(rmi4_data, false);
+			goto exit;
+		}
+
+		retval = secure_memcpy(fwu->cal_data, fwu->cal_data_buf_size,
+				&fwu->read_config_buf[fwu->cal_data_off],
+				fwu->cal_data_size, fwu->cal_data_size);
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to save calibration data\n",
+					__func__);
+			rmi4_data->reset_device(rmi4_data, false);
+			goto exit;
+		}
+	}
+#endif
+
 	switch (flash_area) {
 	case UI_FIRMWARE:
+		do_rebuild = true;
 		retval = fwu_do_reflash();
-		rmi4_data->reset_device(rmi4_data, true);
+#ifdef F51_DISCRETE_FORCE
+		if (retval < 0)
+			break;
+
+		if (fwu->has_utility_param || fwu->img.contains_utility_param)
+			break;
+
+		rmi4_data->reset_device(rmi4_data, false);
+
+		if (fwu->bl_mode_device || fwu->in_bl_mode) {
+			dev_info(rmi4_data->pdev->dev.parent,
+					"%s: Device in bootloader mode, skipping calibration data restoration\n",
+					__func__);
+			break;
+		}
+
+		retval = fwu_do_restore_f51_cal_data();
+#endif
 		break;
 	case UI_CONFIG:
+		do_rebuild = true;
 		retval = fwu_check_ui_configuration_size();
 		if (retval < 0)
 			break;
@@ -3530,21 +4254,53 @@ static int fwu_start_reflash(void)
 		if (retval < 0)
 			break;
 		retval = fwu_write_ui_configuration();
-		rmi4_data->reset_device(rmi4_data, true);
+#ifdef F51_DISCRETE_FORCE
+		if (retval < 0)
+			break;
+
+		if (fwu->has_utility_param)
+			break;
+
+		retval = fwu_do_restore_f51_cal_data();
+#endif
 		break;
 	case NONE:
 	default:
-		rmi4_data->reset_device(rmi4_data, false);
 		break;
 	}
 
 	if (retval < 0) {
+		do_rebuild = false;
+		rmi4_data->reset_device(rmi4_data, false);
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to do reflash\n",
 				__func__);
 		goto exit;
+	} else {
+		switch (flash_area) {
+		case UI_FIRMWARE:
+			retval = synaptics_rmi4_reg_read(rmi4_data,
+					rmi4_data->f01_query_base_addr + F01_BUID_ID_OFFSET,
+					rmi->build_id,
+					sizeof(rmi->build_id));
+			if (retval < 0) {
+				dev_err(rmi4_data->pdev->dev.parent,
+						"%s: Failed to read build ID (code %d).\n",
+						__func__, retval);
+				goto exit;
+			}
+			rmi4_data->firmware_id = (unsigned int)rmi->build_id[0] +
+					(unsigned int)rmi->build_id[1] * 0x100 +
+					(unsigned int)rmi->build_id[2] * 0x10000;
+			/* FALLTHROUGH */
+		case UI_CONFIG:
+			if (fwu_do_update_config_id() < 0)
+				goto exit;
+			break;
+		default:
+			break;
+		}
 	}
-
 	if (fwu->do_lockdown && (fwu->img.lockdown.data != NULL)) {
 		switch (fwu->bl_version) {
 		case BL_V5:
@@ -3571,10 +4327,12 @@ static int fwu_start_reflash(void)
 			break;
 		}
 	}
-
 exit:
 	if (fw_entry)
 		release_firmware(fw_entry);
+
+	if (do_rebuild)
+		rmi4_data->reset_device(rmi4_data, true);
 
 	pr_notice("%s: End of reflash process\n", __func__);
 
@@ -3585,17 +4343,47 @@ exit:
 	return retval;
 }
 
+int synaptics_ng_fw_ver_check(void)
+{
+	int retval = 0;
+	unsigned char config_id[32];
+	unsigned char buf[256];
+	unsigned char config_id_size;
+	unsigned char ii;
+	unsigned long device_config_ver;
+	ssize_t ret = 0;
+	int count = 0;
+
+	config_id_size = synaptics_get_config_id(config_id);
+	memset(buf, 0x00, sizeof(buf));
+	for (ii = 0, count = 0; ii < config_id_size; ii++) {
+		count += scnprintf(buf + count, PAGE_SIZE - count,
+				"%02x",config_id[ii]);
+	}
+
+	ret = kstrtoul(buf, 16, &device_config_ver);
+	if (ret < 0){
+		pr_err("%s: Not firmware update, because firmware version read fail.\n", __func__ );
+		retval = 1;
+	} else if( device_config_ver == 0x0022 ){
+		pr_err("%s: Not firmware update, because firmware version = 0x%04lx\n", __func__, device_config_ver );
+		retval = 1;
+	}
+
+	return retval;
+}
+
 static int fwu_recovery_check_status(void)
 {
 	int retval;
-	unsigned char base;
+	unsigned char data_base;
 	unsigned char status;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f35_fd.data_base_addr;
+	data_base = fwu->f35_fd.data_base_addr;
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			base + F35_ERROR_CODE_OFFSET,
+			data_base + F35_ERROR_CODE_OFFSET,
 			&status,
 			1);
 	if (retval < 0) {
@@ -3605,7 +4393,7 @@ static int fwu_recovery_check_status(void)
 		return retval;
 	}
 
-	status = status & MASK_7BIT;
+	status = status & MASK_5BIT;
 
 	if (status != 0x00) {
 		dev_err(rmi4_data->pdev->dev.parent,
@@ -3617,18 +4405,93 @@ static int fwu_recovery_check_status(void)
 	return 0;
 }
 
+static int fwu_recovery_erase_completion(void)
+{
+	int retval;
+	unsigned char data_base;
+	unsigned char command;
+	unsigned char status;
+	unsigned int timeout = F35_ERASE_ALL_WAIT_MS / 20;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	data_base = fwu->f35_fd.data_base_addr;
+
+	do {
+		command = 0x01;
+		retval = synaptics_rmi4_reg_write(rmi4_data,
+				fwu->f35_fd.cmd_base_addr,
+				&command,
+				sizeof(command));
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to issue command\n",
+					__func__);
+			return retval;
+		}
+
+		do {
+			retval = synaptics_rmi4_reg_read(rmi4_data,
+					fwu->f35_fd.cmd_base_addr,
+					&command,
+					sizeof(command));
+			if (retval < 0) {
+				dev_err(rmi4_data->pdev->dev.parent,
+						"%s: Failed to read command status\n",
+						__func__);
+				return retval;
+			}
+
+			if ((command & 0x01) == 0x00)
+				break;
+
+			msleep(20);
+			timeout--;
+		} while (timeout > 0);
+
+		if (timeout == 0)
+			goto exit;
+
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				data_base + F35_FLASH_STATUS_OFFSET,
+				&status,
+				sizeof(status));
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to read flash status\n",
+					__func__);
+			return retval;
+		}
+
+		if ((status & 0x01) == 0x00)
+			break;
+
+		msleep(20);
+		timeout--;
+	} while (timeout > 0);
+
+exit:
+	if (timeout == 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Timed out waiting for flash erase completion\n",
+				__func__);
+		return -ETIMEDOUT;
+	}
+
+	return 0;
+}
+
 #ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_FW_UPDATE_EXTRA_SYSFS
 static int fwu_recovery_erase_all(void)
 {
 	int retval;
-	unsigned char base;
+	unsigned char ctrl_base;
 	unsigned char command = CMD_F35_ERASE_ALL;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f35_fd.ctrl_base_addr;
+	ctrl_base = fwu->f35_fd.ctrl_base_addr;
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + F35_CHUNK_COMMAND_OFFSET,
+			ctrl_base + F35_CHUNK_COMMAND_OFFSET,
 			&command,
 			sizeof(command));
 	if (retval < 0) {
@@ -3638,7 +4501,13 @@ static int fwu_recovery_erase_all(void)
 		return retval;
 	}
 
-	msleep(F35_ERASE_ALL_WAIT_MS);
+	if (fwu->f35_fd.cmd_base_addr) {
+		retval = fwu_recovery_erase_completion();
+		if (retval < 0)
+			return retval;
+	} else {
+		msleep(F35_ERASE_ALL_WAIT_MS);
+	}
 
 	retval = fwu_recovery_check_status();
 	if (retval < 0)
@@ -3650,7 +4519,7 @@ static int fwu_recovery_erase_all(void)
 static int fwu_recovery_write_chunk(void)
 {
 	int retval;
-	unsigned char base;
+	unsigned char ctrl_base;
 	unsigned char chunk_number[] = {0, 0};
 	unsigned char chunk_spare;
 	unsigned char chunk_size;
@@ -3661,10 +4530,10 @@ static int fwu_recovery_write_chunk(void)
 	unsigned char *chunk_ptr = (unsigned char *)fwu->image;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f35_fd.ctrl_base_addr;
+	ctrl_base = fwu->f35_fd.ctrl_base_addr;
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + F35_CHUNK_NUM_LSB_OFFSET,
+			ctrl_base + F35_CHUNK_NUM_LSB_OFFSET,
 			chunk_number,
 			sizeof(chunk_number));
 	if (retval < 0) {
@@ -3693,7 +4562,7 @@ static int fwu_recovery_write_chunk(void)
 					chunk_size);
 
 		retval = synaptics_rmi4_reg_write(rmi4_data,
-				base + F35_CHUNK_DATA_OFFSET,
+				ctrl_base + F35_CHUNK_DATA_OFFSET,
 				buf,
 				sizeof(buf));
 		if (retval < 0) {
@@ -3720,14 +4589,14 @@ static int fwu_recovery_write_chunk(void)
 static int fwu_recovery_reset(void)
 {
 	int retval;
-	unsigned char base;
+	unsigned char ctrl_base;
 	unsigned char command = CMD_F35_RESET;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
-	base = fwu->f35_fd.ctrl_base_addr;
+	ctrl_base = fwu->f35_fd.ctrl_base_addr;
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
-			base + F35_CHUNK_COMMAND_OFFSET,
+			ctrl_base + F35_CHUNK_COMMAND_OFFSET,
 			&command,
 			sizeof(command));
 	if (retval < 0) {
@@ -3745,6 +4614,7 @@ static int fwu_recovery_reset(void)
 static int fwu_start_recovery(void)
 {
 	int retval;
+	const struct firmware *fw_entry = NULL;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
 	if (rmi4_data->sensor_sleep) {
@@ -3759,6 +4629,38 @@ static int fwu_start_recovery(void)
 	mutex_lock(&rmi4_data->rmi4_exp_init_mutex);
 
 	pr_notice("%s: Start of recovery process\n", __func__);
+
+	if (fwu->image == NULL) {
+		retval = secure_memcpy(fwu->image_name, MAX_IMAGE_NAME_LEN,
+				FW_IHEX_NAME, sizeof(FW_IHEX_NAME),
+				sizeof(FW_IHEX_NAME));
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to copy ihex file name\n",
+					__func__);
+			goto exit;
+		}
+		dev_dbg(rmi4_data->pdev->dev.parent,
+				"%s: Requesting firmware ihex %s\n",
+				__func__, fwu->image_name);
+
+		retval = request_firmware(&fw_entry, fwu->image_name,
+				rmi4_data->pdev->dev.parent);
+		if (retval != 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Firmware ihex %s not available\n",
+					__func__, fwu->image_name);
+			retval = -EINVAL;
+			goto exit;
+		}
+
+		dev_dbg(rmi4_data->pdev->dev.parent,
+				"%s: Firmware image size = %d\n",
+				__func__, (unsigned int)fw_entry->size);
+
+		fwu->image = fw_entry->data;
+		fwu->image_size = fw_entry->size;
+	}
 
 	retval = rmi4_data->irq_enable(rmi4_data, false, false);
 	if (retval < 0) {
@@ -3803,6 +4705,9 @@ static int fwu_start_recovery(void)
 	retval = 0;
 
 exit:
+	if (fw_entry)
+		release_firmware(fw_entry);
+
 	pr_notice("%s: End of recovery process\n", __func__);
 
 	mutex_unlock(&rmi4_data->rmi4_exp_init_mutex);
@@ -3813,7 +4718,7 @@ exit:
 }
 #endif
 
-int synaptics_fw_updater(const unsigned char *fw_data)
+int synaptics_fw_updater(const unsigned char *fw_data, bool auto_fw_update)
 {
 	int retval;
 
@@ -3823,18 +4728,179 @@ int synaptics_fw_updater(const unsigned char *fw_data)
 	if (!fwu->initialized)
 		return -ENODEV;
 
-	if (fwu->in_ub_mode)
+#ifdef DO_STARTUP_FW_UPDATE
+	if (!fwu->rmi4_data)
 		return -ENODEV;
+#endif
+
+	if (fwu->in_ub_mode) {
+		fwu->image = NULL;
+		retval = fwu_start_recovery();
+		if (retval < 0)
+			return retval;
+	}
 
 	fwu->image = fw_data;
 
-	retval = fwu_start_reflash();
+	retval = fwu_start_reflash(auto_fw_update);
 
 	fwu->image = NULL;
+
+#ifdef DO_STARTUP_FW_UPDATE
+	complete_all(&fwu->rmi4_data->fw_update_done);
+#endif
 
 	return retval;
 }
 EXPORT_SYMBOL(synaptics_fw_updater);
+
+int synaptics_fw_version_check(void)
+{
+	int retval = 0;
+	enum flash_area flash_area;
+	unsigned char ii;
+	unsigned char config_id_size;
+	const struct firmware *fw_entry = NULL;
+	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	pr_info("%s is start\n", __func__);
+
+	if (rmi4_data->sensor_sleep) {
+		pr_err("%s: Sensor sleeping\n", __func__);
+		return -ENODEV;
+	}
+
+	pr_info("%s: Start of reflash process\n", __func__);
+	rmi4_data->stay_awake = true;
+	mutex_lock(&rmi4_data->rmi4_exp_init_mutex);
+
+
+	if (fwu->image == NULL) {
+		retval = secure_memcpy(fwu->image_name, MAX_IMAGE_NAME_LEN,
+				FW_IMAGE_NAME, sizeof(FW_IMAGE_NAME),
+				sizeof(FW_IMAGE_NAME));
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to copy image file name\n",
+					__func__);
+			goto exit;
+		}
+		dev_dbg(rmi4_data->pdev->dev.parent,
+				"%s: Requesting firmware image %s\n",
+				__func__, fwu->image_name);
+
+		retval = request_firmware(&fw_entry, fwu->image_name,
+				rmi4_data->pdev->dev.parent);
+		if (retval != 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Firmware image %s not available\n",
+					__func__, fwu->image_name);
+			retval = -EINVAL;
+			goto exit;
+		}
+
+		dev_dbg(rmi4_data->pdev->dev.parent,
+				"%s: Firmware image size = %d\n",
+				__func__, (unsigned int)fw_entry->size);
+
+		fwu->image = fw_entry->data;
+		fwu->full_update_size = fw_entry->size;
+	}
+
+	retval = fwu_parse_image_info();
+	if (retval < 0)
+		goto exit;
+
+	if (fwu->blkcount.total_count != fwu->img.blkcount.total_count) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Flash size mismatch\n",
+				__func__);
+		retval = -EINVAL;
+		goto exit;
+	}
+
+	if (fwu->bl_version != fwu->img.bl_version) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Bootloader version mismatch\n",
+				__func__);
+		retval = -EINVAL;
+		goto exit;
+	}
+
+	retval = fwu_read_flash_status();
+	if (retval < 0)
+		goto exit;
+
+	if (fwu->in_bl_mode) {
+		fwu->bl_mode_device = true;
+		dev_info(rmi4_data->pdev->dev.parent,
+				"%s: Device in bootloader mode\n",
+				__func__);
+	} else {
+		fwu->bl_mode_device = false;
+	}
+
+	flash_area = fwu_go_nogo();
+
+	pr_info("%s: End of reflash process\n", __func__);
+	mutex_unlock(&rmi4_data->rmi4_exp_init_mutex);
+	rmi4_data->stay_awake = false;
+
+
+	retval = fwu_get_device_config_id();
+	if (retval < 0) {
+		pr_err("%s: Failed to read device config ID\n", __func__);
+		return -1;
+	}
+
+	if (fwu->bl_version == BL_V7 || fwu->bl_version == BL_V8)
+		config_id_size = V7_CONFIG_ID_SIZE;
+	else
+		config_id_size = V5V6_CONFIG_ID_SIZE;
+
+	for (ii = 0; ii < config_id_size; ii++) {
+		if (fwu->img.ui_config.data[ii] > fwu->config_id[ii]) {
+			pr_info("%s imgFW > ICFW. FW Update!\n", __func__);
+			return 1;
+		} else if (fwu->img.ui_config.data[ii] < fwu->config_id[ii]) {
+			pr_info("%s: imgFW = ICFW\n", __func__);
+			return 0;
+		}
+	}
+
+	pr_info("%s is ended\n", __func__);
+	return 0;
+
+exit:
+	pr_err("%s: Error; FW Reflash\n", __func__);
+	mutex_unlock(&rmi4_data->rmi4_exp_init_mutex);
+	rmi4_data->stay_awake = false;
+	return -1;
+}
+
+void synaptics_fw_update_dm(void)
+{
+	pr_info("%s is start\n", __func__);
+	fwu_start_reflash(true);
+	pr_info("%s is ended\n", __func__);
+	return;
+}
+
+unsigned char  synaptics_get_config_id(unsigned char *config_id)
+{
+	unsigned char config_id_size;
+	unsigned char ii;
+
+	if (fwu->bl_version == BL_V7 || fwu->bl_version == BL_V8)
+		config_id_size = V7_CONFIG_ID_SIZE;
+	else
+		config_id_size = V5V6_CONFIG_ID_SIZE;
+	for (ii = 0; ii < config_id_size; ii++) {
+		config_id[ii] = fwu->config_id[ii];
+	}
+
+	return config_id_size;
+}
 
 #ifdef DO_STARTUP_FW_UPDATE
 static void fwu_startup_fw_update_work(struct work_struct *work)
@@ -3864,7 +4930,7 @@ static void fwu_startup_fw_update_work(struct work_struct *work)
 	}
 #endif
 
-	synaptics_fw_updater(NULL);
+	synaptics_fw_updater(NULL, true);
 
 	return;
 }
@@ -3875,14 +4941,18 @@ static ssize_t fwu_sysfs_show_image(struct file *data_file,
 		struct kobject *kobj, struct bin_attribute *attributes,
 		char *buf, loff_t pos, size_t count)
 {
-	int retval;
+	ssize_t retval;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
 
 	if (count < fwu->config_size) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Not enough space (%d bytes) in buffer\n",
 				__func__, (unsigned int)count);
-		return -EINVAL;
+		retval = -EINVAL;
+		goto show_image_exit;
 	}
 
 	retval = secure_memcpy(buf, count, fwu->read_config_buf,
@@ -3891,18 +4961,25 @@ static ssize_t fwu_sysfs_show_image(struct file *data_file,
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to copy config data\n",
 				__func__);
-		return retval;
+		goto show_image_exit;
 	}
 
-	return fwu->config_size;
+	retval = fwu->config_size;
+
+show_image_exit:
+	mutex_unlock(&fwu_sysfs_mutex);
+	return retval;
 }
 
 static ssize_t fwu_sysfs_store_image(struct file *data_file,
 		struct kobject *kobj, struct bin_attribute *attributes,
 		char *buf, loff_t pos, size_t count)
 {
-	int retval;
+	ssize_t retval;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
 
 	retval = secure_memcpy(&fwu->ext_data_source[fwu->data_pos],
 			fwu->image_size - fwu->data_pos, buf, count, count);
@@ -3910,24 +4987,30 @@ static ssize_t fwu_sysfs_store_image(struct file *data_file,
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to copy image data\n",
 				__func__);
-		return retval;
+		goto store_image_exit;
 	}
 
 	fwu->data_pos += count;
+	retval = count;
 
-	return count;
+store_image_exit:
+	mutex_unlock(&fwu_sysfs_mutex);
+	return retval;
 }
 
 static ssize_t fwu_sysfs_do_recovery_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
-	int retval;
+	ssize_t retval;
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
 	if (sscanf(buf, "%u", &input) != 1) {
 		retval = -EINVAL;
-		goto exit;
+		goto recovery_store_exit;
 	}
 
 	if (!fwu->in_ub_mode) {
@@ -3935,28 +5018,32 @@ static ssize_t fwu_sysfs_do_recovery_store(struct device *dev,
 				"%s: Not in microbootloader mode\n",
 				__func__);
 		retval = -EINVAL;
-		goto exit;
+		goto recovery_store_exit;
 	}
 
-	if (!fwu->ext_data_source)
-		return -EINVAL;
-	else
+	if (!fwu->ext_data_source) {
+		retval = -EINVAL;
+		goto recovery_store_exit;
+	} else {
 		fwu->image = fwu->ext_data_source;
+	}
 
 	retval = fwu_start_recovery();
 	if (retval < 0) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to do recovery\n",
 				__func__);
-		goto exit;
+		goto recovery_store_free_exit;
 	}
 
 	retval = count;
 
-exit:
+recovery_store_free_exit:
 	kfree(fwu->ext_data_source);
 	fwu->ext_data_source = NULL;
 	fwu->image = NULL;
+recovery_store_exit:
+	mutex_unlock(&fwu_sysfs_mutex);
 	return retval;
 }
 
@@ -3967,9 +5054,12 @@ static ssize_t fwu_sysfs_do_reflash_store(struct device *dev,
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
 	if (sscanf(buf, "%u", &input) != 1) {
 		retval = -EINVAL;
-		goto exit;
+		goto reflash_store_exit;
 	}
 
 	if (fwu->in_ub_mode) {
@@ -3980,10 +5070,12 @@ static ssize_t fwu_sysfs_do_reflash_store(struct device *dev,
 		goto exit;
 	}
 
-	if (!fwu->ext_data_source)
-		return -EINVAL;
-	else
+	if (!fwu->ext_data_source) {
+		retval = -EINVAL;
+		goto reflash_store_exit;
+	} else {
 		fwu->image = fwu->ext_data_source;
+	}
 
 	if (input & LOCKDOWN) {
 		fwu->do_lockdown = true;
@@ -3992,28 +5084,31 @@ static ssize_t fwu_sysfs_do_reflash_store(struct device *dev,
 
 	if ((input != NORMAL) && (input != FORCE)) {
 		retval = -EINVAL;
-		goto exit;
+		goto reflash_store_exit;
 	}
 
 	if (input == FORCE)
 		fwu->force_update = true;
 
-	retval = synaptics_fw_updater(fwu->image);
+	retval = synaptics_fw_updater(fwu->image, false);
 	if (retval < 0) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to do reflash\n",
 				__func__);
-		goto exit;
+		goto reflash_store_free_exit;
 	}
 
 	retval = count;
 
 exit:
+reflash_store_free_exit:
 	kfree(fwu->ext_data_source);
 	fwu->ext_data_source = NULL;
 	fwu->image = NULL;
 	fwu->force_update = FORCE_UPDATE;
 	fwu->do_lockdown = DO_LOCKDOWN;
+reflash_store_exit:
+	mutex_unlock(&fwu_sysfs_mutex);
 	return retval;
 }
 
@@ -4024,14 +5119,17 @@ static ssize_t fwu_sysfs_write_config_store(struct device *dev,
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
 	if (sscanf(buf, "%u", &input) != 1) {
 		retval = -EINVAL;
-		goto exit;
+		goto write_config_store_exit;
 	}
 
 	if (input != 1) {
 		retval = -EINVAL;
-		goto exit;
+		goto write_config_store_exit;
 	}
 
 	if (fwu->in_ub_mode) {
@@ -4039,28 +5137,32 @@ static ssize_t fwu_sysfs_write_config_store(struct device *dev,
 				"%s: In microbootloader mode\n",
 				__func__);
 		retval = -EINVAL;
-		goto exit;
+		goto write_config_store_exit;
 	}
 
-	if (!fwu->ext_data_source)
-		return -EINVAL;
-	else
+	if (!fwu->ext_data_source) {
+		retval = -EINVAL;
+		goto write_config_store_exit;
+	} else {
 		fwu->image = fwu->ext_data_source;
+	}
 
 	retval = fwu_start_write_config();
 	if (retval < 0) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to write config\n",
 				__func__);
-		goto exit;
+		goto write_config_store_free_exit;
 	}
 
 	retval = count;
 
-exit:
+write_config_store_free_exit:
 	kfree(fwu->ext_data_source);
 	fwu->ext_data_source = NULL;
 	fwu->image = NULL;
+write_config_store_exit:
+	mutex_unlock(&fwu_sysfs_mutex);
 	return retval;
 }
 
@@ -4084,7 +5186,11 @@ static ssize_t fwu_sysfs_read_config_store(struct device *dev,
 		return -EINVAL;
 	}
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
 	retval = fwu_do_read_config();
+	mutex_unlock(&fwu_sysfs_mutex);
+
 	if (retval < 0) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to read config\n",
@@ -4105,7 +5211,10 @@ static ssize_t fwu_sysfs_config_area_store(struct device *dev,
 	if (retval)
 		return retval;
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
 	fwu->config_area = config_area;
+	mutex_unlock(&fwu_sysfs_mutex);
 
 	return count;
 }
@@ -4116,8 +5225,12 @@ static ssize_t fwu_sysfs_image_name_store(struct device *dev,
 	int retval;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
 	retval = secure_memcpy(fwu->image_name, MAX_IMAGE_NAME_LEN,
 			buf, count, count);
+	mutex_unlock(&fwu_sysfs_mutex);
+
 	if (retval < 0) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to copy image file name\n",
@@ -4131,7 +5244,7 @@ static ssize_t fwu_sysfs_image_name_store(struct device *dev,
 static ssize_t fwu_sysfs_image_size_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
-	int retval;
+	ssize_t retval;
 	unsigned long size;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
@@ -4139,6 +5252,10 @@ static ssize_t fwu_sysfs_image_size_store(struct device *dev,
 	if (retval)
 		return retval;
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	fwu->full_update_size = size;
 	fwu->image_size = size;
 	fwu->data_pos = 0;
 
@@ -4148,52 +5265,132 @@ static ssize_t fwu_sysfs_image_size_store(struct device *dev,
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to alloc mem for image data\n",
 				__func__);
-		return -ENOMEM;
+		retval = -ENOMEM;
+	} else {
+		retval = count;
 	}
-
-	return count;
+	mutex_unlock(&fwu_sysfs_mutex);
+	return retval;
 }
 
 static ssize_t fwu_sysfs_block_size_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%u\n", fwu->block_size);
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval =  snprintf(buf, PAGE_SIZE, "%u\n", fwu->block_size);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
 }
 
 static ssize_t fwu_sysfs_firmware_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.ui_firmware);
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval = snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.ui_firmware);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
 }
 
 static ssize_t fwu_sysfs_configuration_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.ui_config);
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval = snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.ui_config);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
 }
 
 static ssize_t fwu_sysfs_disp_config_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.dp_config);
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval = snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.dp_config);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
 }
 
 static ssize_t fwu_sysfs_perm_config_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.pm_config);
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval = snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.pm_config);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
 }
 
 static ssize_t fwu_sysfs_bl_config_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.bl_config);
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval = snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.bl_config);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
+}
+
+static ssize_t fwu_sysfs_utility_parameter_block_count_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval = snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.utility_param);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
 }
 
 static ssize_t fwu_sysfs_guest_code_block_count_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	return snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.guest_code);
+	int retval;
+
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
+	retval = snprintf(buf, PAGE_SIZE, "%u\n", fwu->blkcount.guest_code);
+
+	mutex_unlock(&fwu_sysfs_mutex);
+
+	return retval;
 }
 
 static ssize_t fwu_sysfs_write_guest_code_store(struct device *dev,
@@ -4203,14 +5400,17 @@ static ssize_t fwu_sysfs_write_guest_code_store(struct device *dev,
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = fwu->rmi4_data;
 
+	if (!mutex_trylock(&fwu_sysfs_mutex))
+		return -EBUSY;
+
 	if (sscanf(buf, "%u", &input) != 1) {
 		retval = -EINVAL;
-		goto exit;
+		goto guest_code_store_exit;
 	}
 
 	if (input != 1) {
 		retval = -EINVAL;
-		goto exit;
+		goto guest_code_store_exit;
 	}
 
 	if (fwu->in_ub_mode) {
@@ -4218,28 +5418,32 @@ static ssize_t fwu_sysfs_write_guest_code_store(struct device *dev,
 				"%s: In microbootloader mode\n",
 				__func__);
 		retval = -EINVAL;
-		goto exit;
+		goto guest_code_store_exit;
 	}
 
-	if (!fwu->ext_data_source)
-		return -EINVAL;
-	else
+	if (!fwu->ext_data_source) {
+		retval = -EINVAL;
+		goto guest_code_store_exit;
+	} else {
 		fwu->image = fwu->ext_data_source;
+	}
 
 	retval = fwu_start_write_guest_code();
 	if (retval < 0) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to write guest code\n",
 				__func__);
-		goto exit;
+		goto guest_code_store_free_exit;
 	}
 
 	retval = count;
 
-exit:
+guest_code_store_free_exit:
 	kfree(fwu->ext_data_source);
 	fwu->ext_data_source = NULL;
 	fwu->image = NULL;
+guest_code_store_exit:
+	mutex_unlock(&fwu_sysfs_mutex);
 	return retval;
 }
 #endif
@@ -4327,6 +5531,13 @@ static int synaptics_rmi4_fwu_init(struct synaptics_rmi4_data *rmi4_data)
 	fwu->do_lockdown = DO_LOCKDOWN;
 	fwu->initialized = true;
 
+#ifdef DO_STARTUP_FW_UPDATE
+	fwu->fwu_workqueue = create_singlethread_workqueue("fwu_workqueue");
+	INIT_WORK(&fwu->fwu_work, fwu_startup_fw_update_work);
+	queue_work(fwu->fwu_workqueue,
+			&fwu->fwu_work);
+#endif
+
 #ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_FW_UPDATE_EXTRA_SYSFS
 	retval = sysfs_create_bin_file(&rmi4_data->input_dev->dev.kobj,
 			&dev_attr_data);
@@ -4334,7 +5545,7 @@ static int synaptics_rmi4_fwu_init(struct synaptics_rmi4_data *rmi4_data)
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to create sysfs bin file\n",
 				__func__);
-		goto exit_free_mem;
+		goto exit_destroy_work;
 	}
 #endif
 
@@ -4350,11 +5561,13 @@ static int synaptics_rmi4_fwu_init(struct synaptics_rmi4_data *rmi4_data)
 		}
 	}
 
-#ifdef DO_STARTUP_FW_UPDATE
-	fwu->fwu_workqueue = create_singlethread_workqueue("fwu_workqueue");
-	INIT_WORK(&fwu->fwu_work, fwu_startup_fw_update_work);
-	queue_work(fwu->fwu_workqueue,
-			&fwu->fwu_work);
+#ifdef F51_DISCRETE_FORCE
+	fwu_read_flash_status();
+	if (!fwu->in_bl_mode) {
+		retval = fwu_f51_force_data_init();
+		if (retval < 0)
+			goto exit_remove_attrs;
+	}
 #endif
 
 	return 0;
@@ -4367,6 +5580,13 @@ exit_remove_attrs:
 
 #ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_FW_UPDATE_EXTRA_SYSFS
 	sysfs_remove_bin_file(&rmi4_data->input_dev->dev.kobj, &dev_attr_data);
+#endif
+
+exit_destroy_work:
+#ifdef DO_STARTUP_FW_UPDATE
+	cancel_work_sync(&fwu->fwu_work);
+	flush_workqueue(fwu->fwu_workqueue);
+	destroy_workqueue(fwu->fwu_workqueue);
 #endif
 
 exit_free_mem:
@@ -4402,6 +5622,9 @@ static void synaptics_rmi4_fwu_remove(struct synaptics_rmi4_data *rmi4_data)
 	sysfs_remove_bin_file(&rmi4_data->input_dev->dev.kobj, &dev_attr_data);
 #endif
 
+#ifdef F51_DISCRETE_FORCE
+	kfree(fwu->cal_data);
+#endif
 	kfree(fwu->read_config_buf);
 	kfree(fwu->image_name);
 	kfree(fwu);
@@ -4428,6 +5651,12 @@ static void synaptics_rmi4_fwu_reset(struct synaptics_rmi4_data *rmi4_data)
 
 	if (!fwu->in_ub_mode)
 		fwu_read_f34_queries();
+
+#ifdef F51_DISCRETE_FORCE
+	fwu_read_flash_status();
+	if (!fwu->in_bl_mode)
+		fwu_f51_force_data_init();
+#endif
 
 	return;
 }

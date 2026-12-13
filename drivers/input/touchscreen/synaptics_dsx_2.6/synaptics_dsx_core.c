@@ -1,4 +1,10 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2015 KYOCERA Corporation
+ * (C) 2016 KYOCERA Corporation
+ * (C) 2017 KYOCERA Corporation
+ */
+/*
  * Synaptics DSX touchscreen driver
  *
  * Copyright (C) 2012-2015 Synaptics Incorporated. All rights reserved.
@@ -40,10 +46,17 @@
 #include <linux/gpio.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
-#include <linux/input/synaptics_dsx_v2_6.h>
+#include <linux/input/synaptics_dsx.h>
 #include "synaptics_dsx_core.h"
 #ifdef KERNEL_ABOVE_2_6_38
 #include <linux/input/mt.h>
+#endif
+#ifdef CONFIG_USE_GPIOMUX
+#include <mach/gpiomux.h>
+#endif /* CONFIG_USE_GPIOMUX */
+#include <asm/uaccess.h>
+#ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_I2C_v26
+#include <linux/i2c.h>
 #endif
 
 #define INPUT_PHYS_NAME "synaptics_dsx/touch_input"
@@ -55,6 +68,12 @@
 #define TYPE_B_PROTOCOL
 #endif
 
+/*
+#define USE_DATA_SERVER
+*/
+
+#define WAKEUP_GESTURE false
+
 #define NO_0D_WHILE_2D
 #define REPORT_2D_Z
 #define REPORT_2D_W
@@ -65,13 +84,11 @@
 #define F12_DATA_15_WORKAROUND
 
 #define IGNORE_FN_INIT_FAILURE
-
+/*
 #define FB_READY_RESET
-#define SDW2500_I2C_ADDR 0x20
-
 #define FB_READY_WAIT_MS 100
 #define FB_READY_TIMEOUT_S 30
-
+*/
 #define RPT_TYPE (1 << 0)
 #define RPT_X_LSB (1 << 1)
 #define RPT_X_MSB (1 << 2)
@@ -86,13 +103,17 @@
 
 #define EXP_FN_WORK_DELAY_MS 500 /* ms */
 #define MAX_F11_TOUCH_WIDTH 15
-#define MAX_F12_TOUCH_WIDTH 255
-#define MAX_F12_TOUCH_PRESSURE 255
+#define MAX_F12_TOUCH_WIDTH 10
+#define MAX_PRESSURE 200
+#define MAX_POSITION_X 712
+#define MAX_POSITION_Y 1279
+#define MAX_FINGERS 10
 
 #define CHECK_STATUS_TIMEOUT_MS 100
+#define RMI4_TIMEOUT_CNT 10
+#define HW_RESET_DELAY_MS 70
 
 #define F01_STD_QUERY_LEN 21
-#define F01_BUID_ID_OFFSET 18
 
 #define STATUS_NO_ERROR 0x00
 #define STATUS_RESET_OCCURRED 0x01
@@ -106,6 +127,7 @@
 #define SENSOR_SLEEP (1 << 0)
 #define NO_SLEEP_OFF (0 << 2)
 #define NO_SLEEP_ON (1 << 2)
+#define CONNECTED (1 << 5)
 #define CONFIGURED (1 << 7)
 
 #define F11_CONTINUOUS_MODE 0x00
@@ -114,23 +136,30 @@
 #define F12_WAKEUP_GESTURE_MODE 0x02
 #define F12_UDG_DETECT 0x0f
 
-#define PWR_VTG_MIN_UV		2700000
-#define PWR_VTG_MAX_UV		3600000
-#define PWR_ACTIVE_LOAD_UA	2000
-#define I2C_VTG_MIN_UV		1710000
-#define I2C_VTG_MAX_UV		2000000
-#define I2C_ACTIVE_LOAD_UA	7000
+#define DO_STARTUP_FW_UPDATE
+#define CONFIG_BOOT_SPLASH
+#define CONFIG_TOUCH_ESD_RECOVERY_POR
 
+extern void synaptics_rmi4_display_touch(struct synaptics_rmi4_data *display_touch);
+#ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING_v26
+extern void synaptics_rmi4_force_update(struct synaptics_rmi4_data *rmi4_data);
+#endif
+
+static int synaptics_rmi4_f12_set_enables(struct synaptics_rmi4_data *rmi4_data,
+		unsigned short ctrl28);
 static int synaptics_rmi4_check_status(struct synaptics_rmi4_data *rmi4_data,
 		bool *was_in_bl_mode);
 static int synaptics_rmi4_free_fingers(struct synaptics_rmi4_data *rmi4_data);
+static int synaptics_rmi4_reinit_device(struct synaptics_rmi4_data *rmi4_data);
 static int synaptics_rmi4_reset_device(struct synaptics_rmi4_data *rmi4_data,
 		bool rebuild);
+static int synaptics_rmi4_chk_tpic(struct synaptics_rmi4_data *rmi4_data);
 
+#ifdef CONFIG_REGISTER_FB
 #ifdef CONFIG_FB
-static void synaptics_rmi4_fb_notify_resume_work(struct work_struct *work);
 static int synaptics_rmi4_fb_notifier_cb(struct notifier_block *self,
 		unsigned long event, void *data);
+#endif
 #endif
 
 #ifdef CONFIG_HAS_EARLYSUSPEND
@@ -146,6 +175,10 @@ static void synaptics_rmi4_late_resume(struct early_suspend *h);
 #endif
 
 static int synaptics_rmi4_suspend(struct device *dev);
+
+#ifdef CONFIG_BOOT_SPLASH
+static void synaptics_rmi4_status_read_work(struct work_struct *work);
+#endif /* CONFIG_BOOT_SPLASH */
 
 static int synaptics_rmi4_resume(struct device *dev);
 
@@ -176,21 +209,22 @@ static ssize_t synaptics_rmi4_wake_gesture_show(struct device *dev,
 static ssize_t synaptics_rmi4_wake_gesture_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count);
 
+#ifdef USE_DATA_SERVER
+static ssize_t synaptics_rmi4_synad_pid_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count);
+#endif
+
 static ssize_t synaptics_rmi4_virtual_key_map_show(struct kobject *kobj,
 		struct kobj_attribute *attr, char *buf);
 
-#if defined(CONFIG_SECURE_TOUCH_SYNAPTICS_DSX_V26)
-static ssize_t synaptics_rmi4_secure_touch_enable_show(struct device *dev,
+static ssize_t synaptics_rmi4_irq_state_show(struct device *dev,
 		struct device_attribute *attr, char *buf);
 
-static ssize_t synaptics_rmi4_secure_touch_enable_store(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count);
+static ssize_t synaptics_rmi4_fw_chk_update_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size);
 
-static ssize_t synaptics_rmi4_secure_touch_show(struct device *dev,
+static ssize_t synaptics_rmi4_fw_chk_and_wait_show(struct device *dev,
 		struct device_attribute *attr, char *buf);
-#endif
-
-static irqreturn_t synaptics_rmi4_irq(int irq, void *data);
 
 struct synaptics_rmi4_f01_device_status {
 	union {
@@ -394,8 +428,48 @@ struct synaptics_rmi4_f12_query_5 {
 				unsigned char ctrl30_is_present:1;
 				unsigned char ctrl31_is_present:1;
 			} __packed;
+			struct {
+				unsigned char ctrl32_is_present:1;
+				unsigned char ctrl33_is_present:1;
+				unsigned char ctrl34_is_present:1;
+				unsigned char ctrl35_is_present:1;
+				unsigned char ctrl36_is_present:1;
+				unsigned char ctrl37_is_present:1;
+				unsigned char ctrl38_is_present:1;
+				unsigned char ctrl39_is_present:1;
+			} __packed;
+			struct {
+				unsigned char ctrl40_is_present:1;
+				unsigned char ctrl41_is_present:1;
+				unsigned char ctrl42_is_present:1;
+				unsigned char ctrl43_is_present:1;
+				unsigned char ctrl44_is_present:1;
+				unsigned char ctrl45_is_present:1;
+				unsigned char ctrl46_is_present:1;
+				unsigned char ctrl47_is_present:1;
+			} __packed;
+			struct {
+				unsigned char ctrl48_is_present:1;
+				unsigned char ctrl49_is_present:1;
+				unsigned char ctrl50_is_present:1;
+				unsigned char ctrl51_is_present:1;
+				unsigned char ctrl52_is_present:1;
+				unsigned char ctrl53_is_present:1;
+				unsigned char ctrl54_is_present:1;
+				unsigned char ctrl55_is_present:1;
+			} __packed;
+			struct {
+				unsigned char ctrl56_is_present:1;
+				unsigned char ctrl57_is_present:1;
+				unsigned char ctrl58_is_present:1;
+				unsigned char ctrl59_is_present:1;
+				unsigned char ctrl60_is_present:1;
+				unsigned char ctrl61_is_present:1;
+				unsigned char ctrl62_is_present:1;
+				unsigned char ctrl63_is_present:1;
+			} __packed;
 		};
-		unsigned char data[5];
+		unsigned char data[9];
 	};
 };
 
@@ -433,8 +507,18 @@ struct synaptics_rmi4_f12_query_8 {
 				unsigned char data22_is_present:1;
 				unsigned char data23_is_present:1;
 			} __packed;
+			struct {
+				unsigned char data24_is_present:1;
+				unsigned char data25_is_present:1;
+				unsigned char data26_is_present:1;
+				unsigned char data27_is_present:1;
+				unsigned char data28_is_present:1;
+				unsigned char data29_is_present:1;
+				unsigned char data30_is_present:1;
+				unsigned char data31_is_present:1;
+			} __packed;
 		};
-		unsigned char data[4];
+		unsigned char data[5];
 	};
 };
 
@@ -511,6 +595,28 @@ struct synaptics_rmi4_f12_ctrl_31 {
 			unsigned char num_of_q;
 		};
 		unsigned char data[12];
+	};
+};
+
+struct synaptics_rmi4_f12_ctrl_58 {
+	union {
+		struct {
+			unsigned char reporting_format;
+			unsigned char f12_ctr58_00_reserved;
+			unsigned char min_force_lsb;
+			unsigned char min_force_msb;
+			unsigned char max_force_lsb;
+			unsigned char max_force_msb;
+			unsigned char light_press_threshold_lsb;
+			unsigned char light_press_threshold_msb;
+			unsigned char light_press_hysteresis_lsb;
+			unsigned char light_press_hysteresis_msb;
+			unsigned char hard_press_threshold_lsb;
+			unsigned char hard_press_threshold_msb;
+			unsigned char hard_press_hysteresis_lsb;
+			unsigned char hard_press_hysteresis_msb;
+		};
+		unsigned char data[14];
 	};
 };
 
@@ -615,35 +721,47 @@ static struct synaptics_rmi4_exp_fn_data exp_data;
 
 static struct synaptics_dsx_button_map *vir_button_map;
 
+#ifdef USE_DATA_SERVER
+static pid_t synad_pid;
+static struct task_struct *synad_task;
+static struct siginfo interrupt_signal;
+#endif
+
 static struct device_attribute attrs[] = {
-	__ATTR(reset, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(reset, S_IWUSR,
+			synaptics_rmi4_show_error,
 			synaptics_rmi4_f01_reset_store),
 	__ATTR(productinfo, S_IRUGO,
 			synaptics_rmi4_f01_productinfo_show,
-			NULL),
+			synaptics_rmi4_store_error),
 	__ATTR(buildid, S_IRUGO,
 			synaptics_rmi4_f01_buildid_show,
-			NULL),
+			synaptics_rmi4_store_error),
 	__ATTR(flashprog, S_IRUGO,
 			synaptics_rmi4_f01_flashprog_show,
-			NULL),
-	__ATTR(0dbutton, (S_IRUGO | S_IWUSR | S_IWGRP),
+			synaptics_rmi4_store_error),
+	__ATTR(0dbutton, (S_IRUGO | S_IWUSR),
 			synaptics_rmi4_0dbutton_show,
 			synaptics_rmi4_0dbutton_store),
-	__ATTR(suspend, S_IWUSR | S_IWGRP,
-			NULL,
+	__ATTR(suspend, S_IWUSR,
+			synaptics_rmi4_show_error,
 			synaptics_rmi4_suspend_store),
-	__ATTR(wake_gesture, (S_IRUGO | S_IWUSR | S_IWGRP),
+	__ATTR(wake_gesture, (S_IRUGO | S_IWUSR),
 			synaptics_rmi4_wake_gesture_show,
 			synaptics_rmi4_wake_gesture_store),
-#if defined(CONFIG_SECURE_TOUCH_SYNAPTICS_DSX_V26)
-	__ATTR(secure_touch_enable, (S_IRUGO | S_IWUSR | S_IWGRP),
-			synaptics_rmi4_secure_touch_enable_show,
-			synaptics_rmi4_secure_touch_enable_store),
-	__ATTR(secure_touch, S_IRUGO ,
-			synaptics_rmi4_secure_touch_show,
-			NULL),
+	__ATTR(irq_state, S_IRUGO,
+			synaptics_rmi4_irq_state_show,
+			synaptics_rmi4_store_error),
+	__ATTR(fw_version_check, S_IWUSR,
+			synaptics_rmi4_show_error,
+			synaptics_rmi4_fw_chk_update_store),
+	__ATTR(fw_update_cmp, S_IRUSR,
+			synaptics_rmi4_fw_chk_and_wait_show,
+			synaptics_rmi4_store_error),
+#ifdef USE_DATA_SERVER
+	__ATTR(synad_pid, (S_IWUSR | S_IWGRP),
+			synaptics_rmi4_show_error,
+			synaptics_rmi4_synad_pid_store),
 #endif
 };
 
@@ -655,204 +773,124 @@ static struct kobj_attribute virtual_key_map_attr = {
 	.show = synaptics_rmi4_virtual_key_map_show,
 };
 
-#if defined(CONFIG_SECURE_TOUCH_SYNAPTICS_DSX_V26)
-static void synaptics_secure_touch_init(struct synaptics_rmi4_data *data)
-{
-	data->st_initialized = 0;
-	init_completion(&data->st_powerdown);
-	init_completion(&data->st_irq_processed);
+#ifdef CONFIG_USE_GPIOMUX
+/* gpio configs */
+static struct gpiomux_setting synaptics_rmi4_sus_settig = {
+	.func = GPIOMUX_FUNC_GPIO,
+	.drv = GPIOMUX_DRV_2MA,
+	.pull = GPIOMUX_PULL_DOWN,
+};
+static struct gpiomux_setting synaptics_rmi4_act_settig = {
+	.func = GPIOMUX_FUNC_3,
+	.drv = GPIOMUX_DRV_2MA,
+	.pull = GPIOMUX_PULL_NONE,
+};
 
-	/* Get clocks */
-	data->core_clk = devm_clk_get(data->pdev->dev.parent, "core_clk");
-	if (IS_ERR(data->core_clk)) {
-		dev_warn(data->pdev->dev.parent,
-			"%s: error on clk_get(core_clk): %ld\n", __func__,
-			PTR_ERR(data->core_clk));
-		data->core_clk = NULL;
+static struct msm_gpiomux_config synaptics_rmi4_act_config[] = {
+	{
+		.gpio      = 18,
+		.settings = {
+			[GPIOMUX_ACTIVE] = &synaptics_rmi4_act_settig,
+			[GPIOMUX_SUSPENDED] = &synaptics_rmi4_act_settig,
+		},
+	},
+	{
+		.gpio      = 19,
+		.settings = {
+			[GPIOMUX_ACTIVE] = &synaptics_rmi4_act_settig,
+			[GPIOMUX_SUSPENDED] = &synaptics_rmi4_act_settig,
+		},
+	},
+};
+
+static struct msm_gpiomux_config synaptics_rmi4_sus_config[] = {
+	{
+		.gpio      = 18,
+		.settings = {
+			[GPIOMUX_ACTIVE] = &synaptics_rmi4_sus_settig,
+			[GPIOMUX_SUSPENDED] = &synaptics_rmi4_sus_settig,
+		},
+	},
+	{
+		.gpio      = 19,
+		.settings = {
+			[GPIOMUX_ACTIVE] = &synaptics_rmi4_sus_settig,
+			[GPIOMUX_SUSPENDED] = &synaptics_rmi4_sus_settig,
+		},
+	},
+};
+#endif /* CONFIG_USE_GPIOMUX */
+static int synaptics_pinctrl_init(struct synaptics_rmi4_data *rmi4_data)
+{
+	int ret = 0;
+	pr_debug("%s is called\n",__func__);
+
+	dev_dbg(rmi4_data->pdev->dev.parent, "%s start\n", __func__);
+
+	rmi4_data->ts_pinctrl = devm_pinctrl_get(rmi4_data->pdev->dev.parent);
+	if (IS_ERR_OR_NULL(rmi4_data->ts_pinctrl)) {
+		dev_err(rmi4_data->pdev->dev.parent, "%s:Target does not use pinctrl\n", __func__);
+		ret = PTR_ERR(rmi4_data->ts_pinctrl);
+		rmi4_data->ts_pinctrl = NULL;
+		return ret;
 	}
 
-	data->iface_clk = devm_clk_get(data->pdev->dev.parent, "iface_clk");
-	if (IS_ERR(data->iface_clk)) {
-		dev_warn(data->pdev->dev.parent,
-			"%s: error on clk_get(iface_clk): %ld\n", __func__,
-			PTR_ERR(data->iface_clk));
-		data->iface_clk = NULL;
+	rmi4_data->gpio_state_active
+		= pinctrl_lookup_state(rmi4_data->ts_pinctrl, "pmx_ts_active");
+	if (IS_ERR_OR_NULL(rmi4_data->gpio_state_active)) {
+		dev_err(rmi4_data->pdev->dev.parent, "%s:Can not get ts default pinstate\n", __func__);
+		ret = PTR_ERR(rmi4_data->gpio_state_active);
+		rmi4_data->ts_pinctrl = NULL;
+		return ret;
 	}
 
-	data->st_initialized = 1;
+	rmi4_data->gpio_state_suspend
+		= pinctrl_lookup_state(rmi4_data->ts_pinctrl, "pmx_ts_suspend");
+	if (IS_ERR_OR_NULL(rmi4_data->gpio_state_suspend)) {
+		dev_err(rmi4_data->pdev->dev.parent, "%s:Can not get ts sleep pinstate\n", __func__);
+		ret = PTR_ERR(rmi4_data->gpio_state_suspend);
+		rmi4_data->ts_pinctrl = NULL;
+		return ret;
+	}
+
+	dev_dbg(rmi4_data->pdev->dev.parent, "%s:end", __func__);
+	return 0;
 }
 
-static void synaptics_secure_touch_notify(struct synaptics_rmi4_data *rmi4_data)
+static int synaptics_rmi4_pinctrl_select(struct synaptics_rmi4_data *rmi4_data, bool on)
 {
-	sysfs_notify(&rmi4_data->input_dev->dev.kobj, NULL, "secure_touch");
-}
+	struct pinctrl_state *pins_state;
+	int ret;
+	pr_debug("%s is called\n",__func__);
 
-static irqreturn_t synaptics_filter_interrupt(
-	struct synaptics_rmi4_data *rmi4_data)
-{
-	if (atomic_read(&rmi4_data->st_enabled)) {
-		if (atomic_cmpxchg(&rmi4_data->st_pending_irqs, 0, 1) == 0) {
-			reinit_completion(&rmi4_data->st_irq_processed);
-			synaptics_secure_touch_notify(rmi4_data);
-			wait_for_completion_interruptible(
-				&rmi4_data->st_irq_processed);
+	dev_dbg(rmi4_data->pdev->dev.parent, "%s start\n", __func__);
+
+	pins_state = on ? rmi4_data->gpio_state_active
+					: rmi4_data->gpio_state_suspend;
+	if (!IS_ERR_OR_NULL(pins_state)) {
+		ret = pinctrl_select_state(rmi4_data->ts_pinctrl, pins_state);
+		if (ret) {
+			dev_err(rmi4_data->pdev->dev.parent, "%s:can not set %s pins\n",
+				__func__, on ? "pmx_ts_active" : "pmx_ts_suspend");
+			return ret;
 		}
-		return IRQ_HANDLED;
-	}
-	return IRQ_NONE;
+	} else
+		dev_err(rmi4_data->pdev->dev.parent, "%s:not a valid '%s' pinstate\n",
+				__func__, on ? "pmx_ts_active" : "pmx_ts_suspend");
+
+	dev_dbg(rmi4_data->pdev->dev.parent, "%s:end", __func__);
+	return 0;
 }
 
-/*
- * 'blocking' variable will have value 'true' when we want to prevent the driver
- * from accessing the xPU/SMMU protected HW resources while the session is
- * active.
- */
-static void synaptics_secure_touch_stop(struct synaptics_rmi4_data *rmi4_data,
-					bool blocking)
+static int synaptics_rmi4_chk_tpic(struct synaptics_rmi4_data *rmi4_data)
 {
-	if (atomic_read(&rmi4_data->st_enabled)) {
-		atomic_set(&rmi4_data->st_pending_irqs, -1);
-		synaptics_secure_touch_notify(rmi4_data);
-		if (blocking)
-			wait_for_completion_interruptible(
-				&rmi4_data->st_powerdown);
-	}
+	const struct synaptics_dsx_board_data *bdata =
+			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
+
+	return ((gpio_get_value(bdata->panel_chk_gpio) != 0)? 0 : -1);
 }
 
-#else
-static void synaptics_secure_touch_init(struct synaptics_rmi4_data *rmi4_data)
-{
-}
-
-static irqreturn_t synaptics_filter_interrupt(
-				struct synaptics_rmi4_data *rmi4_data)
-{
-	return IRQ_NONE;
-}
-
-static void synaptics_secure_touch_stop(struct synaptics_rmi4_data *rmi4_data,
-					bool blocking)
-{
-}
-#endif
-
-#if defined(CONFIG_SECURE_TOUCH_SYNAPTICS_DSX_V26)
-static ssize_t synaptics_rmi4_secure_touch_enable_show(struct device *dev,
-				struct device_attribute *attr, char *buf)
-{
-	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
-
-	return scnprintf(buf, PAGE_SIZE, "%d",
-			atomic_read(&rmi4_data->st_enabled));
-}
-/*
- * Accept only "0" and "1" valid values.
- * "0" will reset the st_enabled flag, then wake up the reading process and
- * the interrupt handler.
- * The bus driver is notified via pm_runtime that it is not required to stay
- * awake anymore.
- * It will also make sure the queue of events is emptied in the controller,
- * in case a touch happened in between the secure touch being disabled and
- * the local ISR being ungated.
- * "1" will set the st_enabled flag and clear the st_pending_irqs flag.
- * The bus driver is requested via pm_runtime to stay awake.
- */
-static ssize_t synaptics_rmi4_secure_touch_enable_store(struct device *dev,
-				    struct device_attribute *attr,
-				    const char *buf, size_t count)
-{
-	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
-	unsigned long value;
-	int err = 0;
-
-	if (count > 2)
-		return -EINVAL;
-
-	err = kstrtoul(buf, 10, &value);
-	if (err != 0)
-		return err;
-
-	if (!rmi4_data->st_initialized)
-		return -EIO;
-
-	err = count;
-
-	switch (value) {
-	case 0:
-		if (atomic_read(&rmi4_data->st_enabled) == 0)
-			break;
-
-		synaptics_rmi4_bus_put(rmi4_data);
-		atomic_set(&rmi4_data->st_enabled, 0);
-		synaptics_secure_touch_notify(rmi4_data);
-		complete(&rmi4_data->st_irq_processed);
-		synaptics_rmi4_irq(rmi4_data->irq, rmi4_data);
-		complete(&rmi4_data->st_powerdown);
-
-		break;
-	case 1:
-		if (atomic_read(&rmi4_data->st_enabled)) {
-			err = -EBUSY;
-			break;
-		}
-
-		synchronize_irq(rmi4_data->irq);
-
-		if (synaptics_rmi4_bus_get(rmi4_data) < 0) {
-			dev_err(
-				rmi4_data->pdev->dev.parent,
-				"synaptics_rmi4_bus_get failed\n");
-			err = -EIO;
-			break;
-		}
-		reinit_completion(&rmi4_data->st_powerdown);
-		reinit_completion(&rmi4_data->st_irq_processed);
-		atomic_set(&rmi4_data->st_enabled, 1);
-		atomic_set(&rmi4_data->st_pending_irqs,  0);
-		break;
-	default:
-		dev_err(
-			rmi4_data->pdev->dev.parent,
-			"unsupported value: %lu\n", value);
-		err = -EINVAL;
-		break;
-	}
-	return err;
-}
-
-/*
- * This function returns whether there are pending interrupts, or
- * other error conditions that need to be signaled to the userspace library,
- * according tot he following logic:
- * - st_enabled is 0 if secure touch is not enabled, returning -EBADF
- * - st_pending_irqs is -1 to signal that secure touch is in being stopped,
- *   returning -EINVAL
- * - st_pending_irqs is 1 to signal that there is a pending irq, returning
- *   the value "1" to the sysfs read operation
- * - st_pending_irqs is 0 (only remaining case left) if the pending interrupt
- *   has been processed, so the interrupt handler can be allowed to continue.
- */
-static ssize_t synaptics_rmi4_secure_touch_show(struct device *dev,
-				    struct device_attribute *attr, char *buf)
-{
-	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
-	int val = 0;
-
-	if (atomic_read(&rmi4_data->st_enabled) == 0)
-		return -EBADF;
-
-	if (atomic_cmpxchg(&rmi4_data->st_pending_irqs, -1, 0) == -1)
-		return -EINVAL;
-
-	if (atomic_cmpxchg(&rmi4_data->st_pending_irqs, 1, 0) == 1)
-		val = 1;
-	else
-		complete(&rmi4_data->st_irq_processed);
-
-	return scnprintf(buf, PAGE_SIZE, "%u", val);
-
-}
-#endif
 
 static ssize_t synaptics_rmi4_f01_reset_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
@@ -860,6 +898,7 @@ static ssize_t synaptics_rmi4_f01_reset_store(struct device *dev,
 	int retval;
 	unsigned int reset;
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
 
 	if (sscanf(buf, "%u", &reset) != 1)
 		return -EINVAL;
@@ -882,6 +921,7 @@ static ssize_t synaptics_rmi4_f01_productinfo_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
 
 	return snprintf(buf, PAGE_SIZE, "0x%02x 0x%02x\n",
 			(rmi4_data->rmi4_mod_info.product_info[0]),
@@ -892,6 +932,7 @@ static ssize_t synaptics_rmi4_f01_buildid_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
 
 	return snprintf(buf, PAGE_SIZE, "%u\n",
 			rmi4_data->firmware_id);
@@ -903,6 +944,7 @@ static ssize_t synaptics_rmi4_f01_flashprog_show(struct device *dev,
 	int retval;
 	struct synaptics_rmi4_f01_device_status device_status;
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			rmi4_data->f01_data_base_addr,
@@ -923,6 +965,7 @@ static ssize_t synaptics_rmi4_0dbutton_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
 
 	return snprintf(buf, PAGE_SIZE, "%u\n",
 			rmi4_data->button_0d_enabled);
@@ -938,6 +981,7 @@ static ssize_t synaptics_rmi4_0dbutton_store(struct device *dev,
 	struct synaptics_rmi4_fn *fhandler;
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
 	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
 
 	rmi = &(rmi4_data->rmi4_mod_info);
 
@@ -986,6 +1030,7 @@ static ssize_t synaptics_rmi4_suspend_store(struct device *dev,
 		struct device_attribute *attr, const char *buf, size_t count)
 {
 	unsigned int input;
+	pr_debug("%s is called\n",__func__);
 
 	if (sscanf(buf, "%u", &input) != 1)
 		return -EINVAL;
@@ -1004,6 +1049,7 @@ static ssize_t synaptics_rmi4_wake_gesture_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
 
 	return snprintf(buf, PAGE_SIZE, "%u\n",
 			rmi4_data->enable_wakeup_gesture);
@@ -1014,19 +1060,40 @@ static ssize_t synaptics_rmi4_wake_gesture_store(struct device *dev,
 {
 	unsigned int input;
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
 
 	if (sscanf(buf, "%u", &input) != 1)
 		return -EINVAL;
 
 	input = input > 0 ? 1 : 0;
 
-	if (rmi4_data->f11_wakeup_gesture || rmi4_data->f12_wakeup_gesture) {
+	if (rmi4_data->f11_wakeup_gesture || rmi4_data->f12_wakeup_gesture)
 		rmi4_data->enable_wakeup_gesture = input;
-		rmi4_data->wakeup_gesture_en = input;
+
+	return count;
+}
+
+#ifdef USE_DATA_SERVER
+static ssize_t synaptics_rmi4_synad_pid_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	unsigned int input;
+	pr_debug("%s is called\n",__func__);
+
+	if (sscanf(buf, "%u", &input) != 1)
+		return -EINVAL;
+
+	synad_pid = input;
+
+	if (synad_pid) {
+		synad_task = pid_task(find_vpid(synad_pid), PIDTYPE_PID);
+		if (!synad_task)
+			return -EINVAL;
 	}
 
 	return count;
 }
+#endif
 
 static ssize_t synaptics_rmi4_virtual_key_map_show(struct kobject *kobj,
 		struct kobj_attribute *attr, char *buf)
@@ -1034,6 +1101,7 @@ static ssize_t synaptics_rmi4_virtual_key_map_show(struct kobject *kobj,
 	int ii;
 	int cnt;
 	int count = 0;
+	pr_debug("%s is called\n",__func__);
 
 	for (ii = 0; ii < vir_button_map->nbuttons; ii++) {
 		cnt = snprintf(buf, PAGE_SIZE - count, "0x01:%d:%d:%d:%d:%d\n",
@@ -1047,6 +1115,76 @@ static ssize_t synaptics_rmi4_virtual_key_map_show(struct kobject *kobj,
 	}
 
 	return count;
+}
+
+static ssize_t synaptics_rmi4_irq_state_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+	pr_debug("%s is called\n",__func__);
+
+	return snprintf(buf, PAGE_SIZE, "%d\n",
+			rmi4_data->abnormal_irq_state);
+}
+
+static ssize_t synaptics_rmi4_fw_chk_update_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	int retval;
+	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+
+	pr_info("%s is start\n", __func__);
+
+	retval = synaptics_fw_version_check();
+	if(retval == -1){
+		pr_err("%s: Error Ver Check.\n", __func__);
+	} else if(retval == 0){
+		pr_info("%s: FW is NoUpdate\n", __func__);
+	} else if(retval == 1){
+		pr_info("%s: FW need is Update\n", __func__);
+		rmi4_data->fw_updating = true;
+		schedule_work(&rmi4_data->fw_update_work);
+	}
+
+	pr_info("%s is ended\n", __func__);
+	return size;
+}
+
+static ssize_t synaptics_rmi4_fw_chk_and_wait_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	int retval = -1;
+	int fw_ret = -1;
+	int retry = 110;
+	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
+
+	pr_info("%s is start\n", __func__);
+
+	while(retry){
+		if(rmi4_data->fw_updating){
+			pr_info("%s is waiting(200*%dms)...\n",__func__, 110-retry);
+			msleep(200);
+			retry--;
+		} else {
+			fw_ret = synaptics_fw_version_check();
+			if(fw_ret == 0){
+				pr_info("%s: FW update success.\n", __func__);
+				retval = 0;
+			} else {
+				pr_err("%s: Error: FW update fail.\n", __func__);
+				retval = 1;
+			}
+			break;
+		}
+	}
+
+	if(!retry){
+		pr_err("%s: Error: fw check timeout.\n", __func__);
+		retval = -1;
+	}
+
+	pr_info("%s is ended\n", __func__);
+	return snprintf(buf, PAGE_SIZE, "%d\n", retval);
 }
 
 static int synaptics_rmi4_f11_abs_report(struct synaptics_rmi4_data *rmi4_data,
@@ -1071,6 +1209,7 @@ static int synaptics_rmi4_f11_abs_report(struct synaptics_rmi4_data *rmi4_data,
 	int temp;
 	struct synaptics_rmi4_f11_data_1_5 data;
 	struct synaptics_rmi4_f11_extra_data *extra_data;
+	pr_debug("%s is called\n",__func__);
 
 	/*
 	 * The number of finger status registers is determined by the
@@ -1089,7 +1228,7 @@ static int synaptics_rmi4_f11_abs_report(struct synaptics_rmi4_data *rmi4_data,
 				data_addr + extra_data->data38_offset,
 				&detected_gestures,
 				sizeof(detected_gestures));
-		if (retval < 0)
+		if (unlikely(retval < 0))
 			return 0;
 
 		if (detected_gestures) {
@@ -1097,6 +1236,7 @@ static int synaptics_rmi4_f11_abs_report(struct synaptics_rmi4_data *rmi4_data,
 			input_sync(rmi4_data->input_dev);
 			input_report_key(rmi4_data->input_dev, KEY_WAKEUP, 0);
 			input_sync(rmi4_data->input_dev);
+			rmi4_data->suspend = false;
 		}
 
 		return 0;
@@ -1106,7 +1246,7 @@ static int synaptics_rmi4_f11_abs_report(struct synaptics_rmi4_data *rmi4_data,
 			data_addr,
 			finger_status_reg,
 			num_of_finger_status_regs);
-	if (retval < 0)
+	if (unlikely(retval < 0))
 		return 0;
 
 	mutex_lock(&(rmi4_data->rmi4_report_mutex));
@@ -1138,7 +1278,7 @@ static int synaptics_rmi4_f11_abs_report(struct synaptics_rmi4_data *rmi4_data,
 					data_offset,
 					data.data,
 					sizeof(data.data));
-			if (retval < 0) {
+			if (unlikely(retval < 0)) {
 				touch_count = 0;
 				goto exit;
 			}
@@ -1224,9 +1364,19 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 	int y;
 	int wx;
 	int wy;
+	int z;
 	int temp;
-#ifdef REPORT_2D_PRESSURE
+#if defined(REPORT_2D_PRESSURE) || defined(F51_DISCRETE_FORCE)
 	int pressure;
+#endif
+#ifdef REPORT_2D_PRESSURE
+	unsigned char f_fingers;
+	unsigned char f_lsb;
+	unsigned char f_msb;
+	unsigned char *f_data;
+#endif
+#ifdef F51_DISCRETE_FORCE
+	unsigned char force_level;
 #endif
 	struct synaptics_rmi4_f12_extra_data *extra_data;
 	struct synaptics_rmi4_f12_finger_data *data;
@@ -1236,18 +1386,20 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 #ifdef F12_DATA_15_WORKAROUND
 	static unsigned char objects_already_present;
 #endif
+	pr_debug("%s is called\n",__func__);
 
 	fingers_to_process = fhandler->num_of_data_points;
 	data_addr = fhandler->full_addr.data_base;
 	extra_data = (struct synaptics_rmi4_f12_extra_data *)fhandler->extra;
 	size_of_2d_data = sizeof(struct synaptics_rmi4_f12_finger_data);
 
+	KC_TS_DEV_TOUCH("%s is called.", __func__);
 	if (rmi4_data->suspend && rmi4_data->enable_wakeup_gesture) {
 		retval = synaptics_rmi4_reg_read(rmi4_data,
 				data_addr + extra_data->data4_offset,
 				rmi4_data->gesture_detection,
 				sizeof(rmi4_data->gesture_detection));
-		if (retval < 0)
+		if (unlikely(retval < 0))
 			return 0;
 
 		gesture_type = rmi4_data->gesture_detection[0];
@@ -1257,6 +1409,7 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 			input_sync(rmi4_data->input_dev);
 			input_report_key(rmi4_data->input_dev, KEY_WAKEUP, 0);
 			input_sync(rmi4_data->input_dev);
+			rmi4_data->suspend = false;
 		}
 
 		return 0;
@@ -1268,7 +1421,7 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 				data_addr + extra_data->data15_offset,
 				extra_data->data15_data,
 				extra_data->data15_size);
-		if (retval < 0)
+		if (unlikely(retval < 0))
 			return 0;
 
 		/* Start checking from the highest bit */
@@ -1308,21 +1461,27 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 			data_addr + extra_data->data1_offset,
 			(unsigned char *)fhandler->data,
 			fingers_to_process * size_of_2d_data);
-	if (retval < 0)
+	if (unlikely(retval < 0))
 		return 0;
+
+	KC_TS_DEV_TOUCH("%s: complete i2c read.", __func__);
 
 	data = (struct synaptics_rmi4_f12_finger_data *)fhandler->data;
 
 #ifdef REPORT_2D_PRESSURE
 	if (rmi4_data->report_pressure) {
 		retval = synaptics_rmi4_reg_read(rmi4_data,
-				data_addr + extra_data->data23_offset,
-				extra_data->data23_data,
-				fingers_to_process);
+				data_addr + extra_data->data29_offset,
+				extra_data->data29_data,
+				extra_data->data29_size);
 		if (retval < 0)
 			return 0;
 	}
 #endif
+
+	mutex_lock(&(rmi4_data->ts.lock));
+	if (unlikely(ts_event_control))
+		goto done;
 
 	mutex_lock(&(rmi4_data->rmi4_report_mutex));
 
@@ -1339,6 +1498,9 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 #ifdef REPORT_2D_W
 		wx = finger_data->wx;
 		wy = finger_data->wy;
+#endif
+#ifdef REPORT_2D_Z
+		z = finger_data->z;
 #endif
 
 		if (rmi4_data->hw_if->board_data->swap_axes) {
@@ -1378,37 +1540,86 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 #ifdef REPORT_2D_W
 			if (rmi4_data->wedge_sensor) {
 				input_report_abs(rmi4_data->input_dev,
-						ABS_MT_TOUCH_MAJOR, wx);
+						ABS_MT_TOUCH_MAJOR, wx > MAX_F12_TOUCH_WIDTH ?
+						MAX_F12_TOUCH_WIDTH : wx);
 				input_report_abs(rmi4_data->input_dev,
-						ABS_MT_TOUCH_MINOR, wx);
+						ABS_MT_TOUCH_MINOR, wx > MAX_F12_TOUCH_WIDTH ?
+						MAX_F12_TOUCH_WIDTH : wx);
 			} else {
 				input_report_abs(rmi4_data->input_dev,
 						ABS_MT_TOUCH_MAJOR,
-						max(wx, wy));
+						max(wx, wy) > MAX_F12_TOUCH_WIDTH ?
+						MAX_F12_TOUCH_WIDTH : max(wx, wy));
 				input_report_abs(rmi4_data->input_dev,
 						ABS_MT_TOUCH_MINOR,
-						min(wx, wy));
+						max(wx, wy) > MAX_F12_TOUCH_WIDTH ?
+						MAX_F12_TOUCH_WIDTH : max(wx, wy));
 			}
 #endif
 #ifdef REPORT_2D_PRESSURE
 			if (rmi4_data->report_pressure) {
-				pressure = extra_data->data23_data[finger];
+				f_fingers = extra_data->data29_size / 2;
+				f_data = extra_data->data29_data;
+				if (finger + 1 > f_fingers) {
+					pressure = 1;
+				} else {
+					f_lsb = finger * 2;
+					f_msb = finger * 2 + 1;
+					pressure = (int)f_data[f_lsb] << 0 |
+							(int)f_data[f_msb] << 8;
+				}
+				pressure = pressure > 0 ? pressure : 1;
+				if (pressure > rmi4_data->force_max)
+					pressure = rmi4_data->force_max;
 				input_report_abs(rmi4_data->input_dev,
 						ABS_MT_PRESSURE, pressure);
 			}
+#elif defined(F51_DISCRETE_FORCE)
+			if (finger == 0) {
+				retval = synaptics_rmi4_reg_read(rmi4_data,
+						FORCE_LEVEL_ADDR,
+						&force_level,
+						sizeof(force_level));
+			    if (retval < 0) {
+					mutex_unlock(&(rmi4_data->rmi4_report_mutex));
+					mutex_unlock(&(rmi4_data->ts.lock));
+					return 0;
+			    }
+				pressure = force_level > 0 ? force_level : 1;
+			} else {
+				pressure = 1;
+			}
+			input_report_abs(rmi4_data->input_dev,
+					ABS_MT_PRESSURE, pressure);
+#elif defined(REPORT_2D_Z)
+			input_report_abs(rmi4_data->input_dev,
+					ABS_MT_PRESSURE,
+					z > MAX_PRESSURE ? MAX_PRESSURE : z);
 #endif
 #ifndef TYPE_B_PROTOCOL
 			input_mt_sync(rmi4_data->input_dev);
 #endif
 
+			KC_TS_DEV_TOUCH("%s: finger[%d] status = %d",
+					__func__, finger, finger_status);
 			dev_dbg(rmi4_data->pdev->dev.parent,
-					"%s: Finger %d: status = 0x%02x, x = %d, y = %d, wx = %d, wy = %d\n",
+					"%s: Finger %d: status = 0x%02x, x = %d, y = %d, wx = %d, wy = %d, z = %d\n",
 					__func__, finger,
 					finger_status,
-					x, y, wx, wy);
+					x, y, wx, wy, z);
 
 			finger_presence = 1;
 			touch_count++;
+
+			rmi4_data->touch_info[finger].x = x;
+			rmi4_data->touch_info[finger].y = y;
+#ifdef REPORT_2D_W
+			rmi4_data->touch_info[finger].wx = wx;
+			rmi4_data->touch_info[finger].wy = wy;
+#endif
+#ifdef REPORT_2D_Z
+			rmi4_data->touch_info[finger].z = z;
+#endif
 			break;
 		case F12_PALM_STATUS:
 			dev_dbg(rmi4_data->pdev->dev.parent,
@@ -1455,6 +1666,18 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 			input_mt_report_slot_state(rmi4_data->input_dev,
 					MT_TOOL_FINGER, 0);
 #endif
+			KC_TS_DEV_TOUCH("%s: finger[%d] status = %d",
+					__func__, finger, finger_status);
+
+			rmi4_data->touch_info[finger].x = 0;
+			rmi4_data->touch_info[finger].y = 0;
+#ifdef REPORT_2D_W
+			rmi4_data->touch_info[finger].wx = 0;
+			rmi4_data->touch_info[finger].wy = 0;
+#endif
+#ifdef REPORT_2D_Z
+			rmi4_data->touch_info[finger].z = 0;
+#endif
 			break;
 		}
 	}
@@ -1488,7 +1711,13 @@ static int synaptics_rmi4_f12_abs_report(struct synaptics_rmi4_data *rmi4_data,
 
 	input_sync(rmi4_data->input_dev);
 
+	rmi4_data->touch_count = touch_count;
+
 	mutex_unlock(&(rmi4_data->rmi4_report_mutex));
+done:
+	mutex_unlock(&(rmi4_data->ts.lock));
+
+	KC_TS_DEV_TOUCH("%s is completd.", __func__);
 
 	return touch_count;
 }
@@ -1511,6 +1740,7 @@ static void synaptics_rmi4_f1a_report(struct synaptics_rmi4_data *rmi4_data,
 	static bool before_2d_status[MAX_NUMBER_OF_BUTTONS];
 	static bool while_2d_status[MAX_NUMBER_OF_BUTTONS];
 #endif
+	pr_debug("%s is called\n",__func__);
 
 	if (do_once) {
 		memset(current_status, 0, sizeof(current_status));
@@ -1525,7 +1755,7 @@ static void synaptics_rmi4_f1a_report(struct synaptics_rmi4_data *rmi4_data,
 			data_addr,
 			f1a->button_data_buffer,
 			f1a->button_bitmask_size);
-	if (retval < 0) {
+	if (unlikely(retval < 0)) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to read button data registers\n",
 				__func__);
@@ -1601,6 +1831,7 @@ static void synaptics_rmi4_report_touch(struct synaptics_rmi4_data *rmi4_data,
 		struct synaptics_rmi4_fn *fhandler)
 {
 	unsigned char touch_count_2d;
+	pr_debug("%s is called\n",__func__);
 
 	dev_dbg(rmi4_data->pdev->dev.parent,
 			"%s: Function %02x reporting\n",
@@ -1628,6 +1859,12 @@ static void synaptics_rmi4_report_touch(struct synaptics_rmi4_data *rmi4_data,
 	case SYNAPTICS_RMI4_F1A:
 		synaptics_rmi4_f1a_report(rmi4_data, fhandler);
 		break;
+	case SYNAPTICS_RMI4_F51:
+#ifdef USE_DATA_SERVER
+		if (synad_pid)
+			send_sig_info(SIGIO, &interrupt_signal, synad_task);
+#endif
+		break;
 	default:
 		break;
 	}
@@ -1646,13 +1883,9 @@ static void synaptics_rmi4_sensor_report(struct synaptics_rmi4_data *rmi4_data,
 	struct synaptics_rmi4_fn *fhandler;
 	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
 	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
 
 	rmi = &(rmi4_data->rmi4_mod_info);
-
-	if (rmi4_data->stay_awake) {
-		msleep(30);
-		return;
-	}
 
 	/*
 	 * Get interrupt status information from F01 Data1 register to
@@ -1662,7 +1895,7 @@ static void synaptics_rmi4_sensor_report(struct synaptics_rmi4_data *rmi4_data,
 			rmi4_data->f01_data_base_addr,
 			data,
 			rmi4_data->num_of_intr_regs + 1);
-	if (retval < 0) {
+	if (unlikely(retval < 0)) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to read interrupt status\n",
 				__func__);
@@ -1692,6 +1925,12 @@ static void synaptics_rmi4_sensor_report(struct synaptics_rmi4_data *rmi4_data,
 	}
 	if (status.unconfigured && !status.flash_prog) {
 		pr_notice("%s: spontaneous reset detected\n", __func__);
+		retval = synaptics_rmi4_reinit_device(rmi4_data);
+		if (unlikely(retval < 0)) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to reinit device\n",
+					__func__);
+		}
 	}
 
 	if (!report)
@@ -1701,9 +1940,9 @@ static void synaptics_rmi4_sensor_report(struct synaptics_rmi4_data *rmi4_data,
 	 * Traverse the function handler list and service the source(s)
 	 * of the interrupt accordingly.
 	 */
-	if (!list_empty(&rmi->support_fn_list)) {
+	if (likely(!list_empty(&rmi->support_fn_list))) {
 		list_for_each_entry(fhandler, &rmi->support_fn_list, link) {
-			if (fhandler->num_of_data_sources) {
+			if (likely(fhandler->num_of_data_sources)) {
 				if (fhandler->intr_mask &
 						intr[fhandler->intr_reg_num]) {
 					synaptics_rmi4_report_touch(rmi4_data,
@@ -1732,16 +1971,18 @@ static irqreturn_t synaptics_rmi4_irq(int irq, void *data)
 	struct synaptics_rmi4_data *rmi4_data = data;
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
-	if (IRQ_HANDLED == synaptics_filter_interrupt(data))
-		return IRQ_HANDLED;
+	KC_TS_DEV_TOUCH("%s is called.", __func__);
 
-	if (gpio_get_value(bdata->irq_gpio) != bdata->irq_on_state)
+	rmi4_data->abnormal_irq_state = 0;
+	if (unlikely(gpio_get_value(bdata->irq_gpio) != bdata->irq_on_state))
 		goto exit;
 
 	synaptics_rmi4_sensor_report(rmi4_data, true);
 
 exit:
+	KC_TS_DEV_TOUCH("%s is completed.", __func__);
 	return IRQ_HANDLED;
 }
 
@@ -1753,6 +1994,7 @@ static int synaptics_rmi4_int_enable(struct synaptics_rmi4_data *rmi4_data,
 	unsigned char zero = 0x00;
 	unsigned char *intr_mask;
 	unsigned short intr_addr;
+	pr_debug("%s is called\n",__func__);
 
 	intr_mask = rmi4_data->intr_mask;
 
@@ -1764,14 +2006,14 @@ static int synaptics_rmi4_int_enable(struct synaptics_rmi4_data *rmi4_data,
 						intr_addr,
 						&(intr_mask[ii]),
 						sizeof(intr_mask[ii]));
-				if (retval < 0)
+				if (unlikely(retval < 0))
 					return retval;
 			} else {
 				retval = synaptics_rmi4_reg_write(rmi4_data,
 						intr_addr,
 						&zero,
 						sizeof(zero));
-				if (retval < 0)
+				if (unlikely(retval < 0))
 					return retval;
 			}
 		}
@@ -1784,23 +2026,42 @@ static int synaptics_rmi4_irq_enable(struct synaptics_rmi4_data *rmi4_data,
 		bool enable, bool attn_only)
 {
 	int retval = 0;
+	unsigned char data[MAX_INTR_REGISTERS];
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
+
+	mutex_lock(&(rmi4_data->rmi4_irq_enable_mutex));
 
 	if (attn_only) {
 		retval = synaptics_rmi4_int_enable(rmi4_data, enable);
-		return retval;
+		goto exit;
 	}
 
 	if (enable) {
-		if (rmi4_data->irq_enabled)
-			return retval;
+		if (rmi4_data->irq_enabled) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Interrupt already enabled\n",
+					__func__);
+			goto exit;
+		}
 
 		retval = synaptics_rmi4_int_enable(rmi4_data, false);
 		if (retval < 0)
-			return retval;
+			goto exit;
 
-		/* Process and clear interrupts */
+		/* Clear interrupts */
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				rmi4_data->f01_data_base_addr + 1,
+				data,
+				rmi4_data->num_of_intr_regs);
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to read interrupt status\n",
+					__func__);
+			goto exit;
+		}
+
 		synaptics_rmi4_sensor_report(rmi4_data, false);
 
 		retval = request_threaded_irq(rmi4_data->irq, NULL,
@@ -1810,12 +2071,15 @@ static int synaptics_rmi4_irq_enable(struct synaptics_rmi4_data *rmi4_data,
 			dev_err(rmi4_data->pdev->dev.parent,
 					"%s: Failed to create irq thread\n",
 					__func__);
-			return retval;
+			goto exit;
 		}
 
 		retval = synaptics_rmi4_int_enable(rmi4_data, true);
-		if (retval < 0)
-			return retval;
+		if (retval < 0) {
+			disable_irq(rmi4_data->irq);
+			free_irq(rmi4_data->irq, rmi4_data);
+			goto exit;
+		}
 
 		rmi4_data->irq_enabled = true;
 	} else {
@@ -1826,6 +2090,9 @@ static int synaptics_rmi4_irq_enable(struct synaptics_rmi4_data *rmi4_data,
 		}
 	}
 
+exit:
+	mutex_unlock(&(rmi4_data->rmi4_irq_enable_mutex));
+
 	return retval;
 }
 
@@ -1835,6 +2102,7 @@ static void synaptics_rmi4_set_intr_mask(struct synaptics_rmi4_fn *fhandler,
 {
 	unsigned char ii;
 	unsigned char intr_offset;
+	pr_debug("%s is called\n",__func__);
 
 	fhandler->intr_reg_num = (intr_count + 7) / 8;
 	if (fhandler->intr_reg_num != 0)
@@ -1860,6 +2128,7 @@ static int synaptics_rmi4_f01_init(struct synaptics_rmi4_data *rmi4_data,
 	fhandler->num_of_data_sources = fd->intr_src_count;
 	fhandler->data = NULL;
 	fhandler->extra = NULL;
+	pr_debug("%s is called\n",__func__);
 
 	synaptics_rmi4_set_intr_mask(fhandler, fd, intr_count);
 
@@ -1889,6 +2158,7 @@ static int synaptics_rmi4_f11_init(struct synaptics_rmi4_data *rmi4_data,
 	struct synaptics_rmi4_f11_ctrl_6_9 control_6_9;
 	const struct synaptics_dsx_board_data *bdata =
 				rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
 	fhandler->fn_number = fd->fn_number;
 	fhandler->num_of_data_sources = fd->intr_src_count;
@@ -2115,6 +2385,7 @@ static int synaptics_rmi4_f12_set_enables(struct synaptics_rmi4_data *rmi4_data,
 {
 	int retval;
 	static unsigned short ctrl_28_address;
+	pr_debug("%s is called\n",__func__);
 
 	if (ctrl28)
 		ctrl_28_address = ctrl28;
@@ -2123,99 +2394,101 @@ static int synaptics_rmi4_f12_set_enables(struct synaptics_rmi4_data *rmi4_data,
 			ctrl_28_address,
 			&rmi4_data->report_enable,
 			sizeof(rmi4_data->report_enable));
-	if (retval < 0)
+	if (unlikely(retval < 0))
 		return retval;
 
 	return retval;
 }
 
-static int synaptics_rmi4_f12_ctrl_sub(struct synaptics_rmi4_data *rmi4_data,
+static int synaptics_rmi4_f12_find_sub(struct synaptics_rmi4_data *rmi4_data,
 		struct synaptics_rmi4_fn *fhandler,
-		struct synaptics_rmi4_f12_query_5 *query_5,
-		unsigned char ctrlreg, unsigned char subpacket)
+		unsigned char *presence, unsigned char presence_size,
+		unsigned char structure_offset, unsigned char reg,
+		unsigned char sub)
 {
 	int retval;
 	unsigned char cnt;
 	unsigned char regnum;
 	unsigned char bitnum;
-	unsigned char q5_index;
-	unsigned char q6_index;
+	unsigned char p_index;
+	unsigned char s_index;
 	unsigned char offset;
-	unsigned char max_ctrlreg;
-	unsigned char *query_6;
+	unsigned char max_reg;
+	unsigned char *structure;
+	pr_debug("%s is called\n",__func__);
 
-	max_ctrlreg = (sizeof(query_5->data) - 1) * 8 - 1;
+	max_reg = (presence_size - 1) * 8 - 1;
 
-	if (ctrlreg > max_ctrlreg) {
+	if (reg > max_reg) {
 		dev_err(rmi4_data->pdev->dev.parent,
-				"%s: Control register number (%d) over limit\n",
-				__func__, ctrlreg);
+				"%s: Register number (%d) over limit\n",
+				__func__, reg);
 		return -EINVAL;
 	}
 
-	q5_index = ctrlreg / 8 + 1;
-	bitnum = ctrlreg % 8;
-	if ((query_5->data[q5_index] & (1 << bitnum)) == 0x00) {
+	p_index = reg / 8 + 1;
+	bitnum = reg % 8;
+	if ((presence[p_index] & (1 << bitnum)) == 0x00) {
 		dev_err(rmi4_data->pdev->dev.parent,
-				"%s: Control %d is not present\n",
-				__func__, ctrlreg);
+				"%s: Register %d is not present\n",
+				__func__, reg);
 		return -EINVAL;
 	}
 
-	query_6 = kmalloc(query_5->size_of_query6, GFP_KERNEL);
-	if (!query_6) {
+	structure = kmalloc(presence[0], GFP_KERNEL);
+	if (!structure) {
 		dev_err(rmi4_data->pdev->dev.parent,
-				"%s: Failed to alloc mem for query 6\n",
+				"%s: Failed to alloc mem for structure register\n",
 				__func__);
 		return -ENOMEM;
 	}
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
-			fhandler->full_addr.query_base + 6,
-			query_6,
-			query_5->size_of_query6);
+			fhandler->full_addr.query_base + structure_offset,
+			structure,
+			presence[0]);
 	if (retval < 0)
 		goto exit;
 
-	q6_index = 0;
+	s_index = 0;
 
-	for (regnum = 0; regnum < ctrlreg; regnum++) {
-		q5_index = regnum / 8 + 1;
+	for (regnum = 0; regnum < reg; regnum++) {
+		p_index = regnum / 8 + 1;
 		bitnum = regnum % 8;
-		if ((query_5->data[q5_index] & (1 << bitnum)) == 0x00)
+		if ((presence[p_index] & (1 << bitnum)) == 0x00)
 			continue;
 
-		if (query_6[q6_index] == 0x00)
-			q6_index += 3;
+		if (structure[s_index] == 0x00)
+			s_index += 3;
 		else
-			q6_index++;
+			s_index++;
 
-		while (query_6[q6_index] & ~MASK_7BIT)
-			q6_index++;
+		while (structure[s_index] & ~MASK_7BIT)
+			s_index++;
 
-		q6_index++;
+		s_index++;
 	}
 
 	cnt = 0;
-	q6_index++;
-	offset = subpacket / 7;
-	bitnum = subpacket % 7;
+	s_index++;
+	offset = sub / 7;
+	bitnum = sub % 7;
 
 	do {
 		if (cnt == offset) {
-			if (query_6[q6_index + cnt] & (1 << bitnum))
+			if (structure[s_index + cnt] & (1 << bitnum))
 				retval = 1;
 			else
 				retval = 0;
 			goto exit;
 		}
 		cnt++;
-	} while (query_6[q6_index + cnt - 1] & ~MASK_7BIT);
+	} while (structure[s_index + cnt - 1] & ~MASK_7BIT);
 
 	retval = 0;
 
 exit:
-	kfree(query_6);
+	kfree(structure);
 
 	return retval;
 }
@@ -2230,12 +2503,14 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 	unsigned char subpacket;
 	unsigned char ctrl_23_size;
 	unsigned char size_of_2d_data;
+	unsigned char size_of_query5;
 	unsigned char size_of_query8;
 	unsigned char ctrl_8_offset;
 	unsigned char ctrl_20_offset;
 	unsigned char ctrl_23_offset;
 	unsigned char ctrl_28_offset;
 	unsigned char ctrl_31_offset;
+	unsigned char ctrl_58_offset;
 	unsigned char num_of_fingers;
 	struct synaptics_rmi4_f12_extra_data *extra_data;
 	struct synaptics_rmi4_f12_query_5 *query_5 = NULL;
@@ -2243,8 +2518,10 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 	struct synaptics_rmi4_f12_ctrl_8 *ctrl_8 = NULL;
 	struct synaptics_rmi4_f12_ctrl_23 *ctrl_23 = NULL;
 	struct synaptics_rmi4_f12_ctrl_31 *ctrl_31 = NULL;
+	struct synaptics_rmi4_f12_ctrl_58 *ctrl_58 = NULL;
 	const struct synaptics_dsx_board_data *bdata =
 				rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
 	fhandler->fn_number = fd->fn_number;
 	fhandler->num_of_data_sources = fd->intr_src_count;
@@ -2258,7 +2535,7 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 	extra_data = (struct synaptics_rmi4_f12_extra_data *)fhandler->extra;
 	size_of_2d_data = sizeof(struct synaptics_rmi4_f12_finger_data);
 
-	query_5 = kmalloc(sizeof(*query_5), GFP_KERNEL);
+	query_5 = kzalloc(sizeof(*query_5), GFP_KERNEL);
 	if (!query_5) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to alloc mem for query_5\n",
@@ -2267,7 +2544,7 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 		goto exit;
 	}
 
-	query_8 = kmalloc(sizeof(*query_8), GFP_KERNEL);
+	query_8 = kzalloc(sizeof(*query_8), GFP_KERNEL);
 	if (!query_8) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to alloc mem for query_8\n",
@@ -2276,7 +2553,7 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 		goto exit;
 	}
 
-	ctrl_8 = kmalloc(sizeof(*ctrl_8), GFP_KERNEL);
+	ctrl_8 = kzalloc(sizeof(*ctrl_8), GFP_KERNEL);
 	if (!ctrl_8) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to alloc mem for ctrl_8\n",
@@ -2285,7 +2562,7 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 		goto exit;
 	}
 
-	ctrl_23 = kmalloc(sizeof(*ctrl_23), GFP_KERNEL);
+	ctrl_23 = kzalloc(sizeof(*ctrl_23), GFP_KERNEL);
 	if (!ctrl_23) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to alloc mem for ctrl_23\n",
@@ -2294,7 +2571,7 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 		goto exit;
 	}
 
-	ctrl_31 = kmalloc(sizeof(*ctrl_31), GFP_KERNEL);
+	ctrl_31 = kzalloc(sizeof(*ctrl_31), GFP_KERNEL);
 	if (!ctrl_31) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to alloc mem for ctrl_31\n",
@@ -2303,10 +2580,30 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 		goto exit;
 	}
 
+	ctrl_58 = kzalloc(sizeof(*ctrl_58), GFP_KERNEL);
+	if (!ctrl_58) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to alloc mem for ctrl_58\n",
+				__func__);
+		retval = -ENOMEM;
+		goto exit;
+	}
+
+	retval = synaptics_rmi4_reg_read(rmi4_data,
+			fhandler->full_addr.query_base + 4,
+			&size_of_query5,
+			sizeof(size_of_query5));
+	if (retval < 0)
+		goto exit;
+
+	if (size_of_query5 > sizeof(query_5->data))
+		size_of_query5 = sizeof(query_5->data);
+	memset(query_5->data, 0x00, sizeof(query_5->data));
+
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			fhandler->full_addr.query_base + 5,
 			query_5->data,
-			sizeof(query_5->data));
+			size_of_query5);
 	if (retval < 0)
 		goto exit;
 
@@ -2350,10 +2647,40 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 			query_5->ctrl29_is_present +
 			query_5->ctrl30_is_present;
 
+	ctrl_58_offset = ctrl_31_offset +
+			query_5->ctrl31_is_present +
+			query_5->ctrl32_is_present +
+			query_5->ctrl33_is_present +
+			query_5->ctrl34_is_present +
+			query_5->ctrl35_is_present +
+			query_5->ctrl36_is_present +
+			query_5->ctrl37_is_present +
+			query_5->ctrl38_is_present +
+			query_5->ctrl39_is_present +
+			query_5->ctrl40_is_present +
+			query_5->ctrl41_is_present +
+			query_5->ctrl42_is_present +
+			query_5->ctrl43_is_present +
+			query_5->ctrl44_is_present +
+			query_5->ctrl45_is_present +
+			query_5->ctrl46_is_present +
+			query_5->ctrl47_is_present +
+			query_5->ctrl48_is_present +
+			query_5->ctrl49_is_present +
+			query_5->ctrl50_is_present +
+			query_5->ctrl51_is_present +
+			query_5->ctrl52_is_present +
+			query_5->ctrl53_is_present +
+			query_5->ctrl54_is_present +
+			query_5->ctrl55_is_present +
+			query_5->ctrl56_is_present +
+			query_5->ctrl57_is_present;
+
 	ctrl_23_size = 2;
 	for (subpacket = 2; subpacket <= 4; subpacket++) {
-		retval = synaptics_rmi4_f12_ctrl_sub(rmi4_data,
-				fhandler, query_5, 23, subpacket);
+		retval = synaptics_rmi4_f12_find_sub(rmi4_data,
+				fhandler, query_5->data, sizeof(query_5->data),
+				6, 23, subpacket);
 		if (retval == 1)
 			ctrl_23_size++;
 		else if (retval < 0)
@@ -2384,6 +2711,10 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 			sizeof(size_of_query8));
 	if (retval < 0)
 		goto exit;
+
+	if (size_of_query8 > sizeof(query_8->data))
+		size_of_query8 = sizeof(query_8->data);
+	memset(query_8->data, 0x00, sizeof(query_8->data));
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			fhandler->full_addr.query_base + 8,
@@ -2417,8 +2748,8 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 	}
 
 #ifdef REPORT_2D_PRESSURE
-	if ((size_of_query8 >= 4) && (query_8->data23_is_present)) {
-		extra_data->data23_offset = query_8->data0_is_present +
+	if ((size_of_query8 >= 5) && (query_8->data29_is_present)) {
+		extra_data->data29_offset = query_8->data0_is_present +
 				query_8->data1_is_present +
 				query_8->data2_is_present +
 				query_8->data3_is_present +
@@ -2440,11 +2771,39 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 				query_8->data19_is_present +
 				query_8->data20_is_present +
 				query_8->data21_is_present +
-				query_8->data22_is_present;
-		extra_data->data23_size = num_of_fingers;
+				query_8->data22_is_present +
+				query_8->data23_is_present +
+				query_8->data24_is_present +
+				query_8->data25_is_present +
+				query_8->data26_is_present +
+				query_8->data27_is_present +
+				query_8->data28_is_present;
+		extra_data->data29_size = 0;
+		for (subpacket = 0; subpacket <= num_of_fingers; subpacket++) {
+			retval = synaptics_rmi4_f12_find_sub(rmi4_data,
+					fhandler, query_8->data,
+					sizeof(query_8->data),
+					9, 29, subpacket);
+			if (retval == 1)
+				extra_data->data29_size += 2;
+			else if (retval < 0)
+				goto exit;
+		}
+		retval = synaptics_rmi4_reg_read(rmi4_data,
+				fhandler->full_addr.ctrl_base + ctrl_58_offset,
+				ctrl_58->data,
+				sizeof(ctrl_58->data));
+		if (retval < 0)
+			goto exit;
+		rmi4_data->force_min =
+				(int)(ctrl_58->min_force_lsb << 0) |
+				(int)(ctrl_58->min_force_msb << 8);
+		rmi4_data->force_max =
+				(int)(ctrl_58->max_force_lsb << 0) |
+				(int)(ctrl_58->max_force_msb << 8);
 		rmi4_data->report_pressure = true;
 	} else {
-		extra_data->data23_size = 0;
+		extra_data->data29_size = 0;
 		rmi4_data->report_pressure = false;
 	}
 #endif
@@ -2481,6 +2840,7 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 				((unsigned int)ctrl_8->max_y_coord_msb << 8);
 
 		rmi4_data->max_touch_width = MAX_F12_TOUCH_WIDTH;
+		rmi4_data->max_pressure = MAX_PRESSURE;
 	} else {
 		rmi4_data->wedge_sensor = true;
 
@@ -2500,6 +2860,7 @@ static int synaptics_rmi4_f12_init(struct synaptics_rmi4_data *rmi4_data,
 				((unsigned int)ctrl_31->max_y_coord_msb << 8);
 
 		rmi4_data->max_touch_width = MAX_F12_TOUCH_WIDTH;
+		rmi4_data->max_pressure = MAX_PRESSURE;
 	}
 
 	dev_dbg(rmi4_data->pdev->dev.parent,
@@ -2542,6 +2903,7 @@ exit:
 	kfree(ctrl_8);
 	kfree(ctrl_23);
 	kfree(ctrl_31);
+	kfree(ctrl_58);
 
 	return retval;
 }
@@ -2551,6 +2913,7 @@ static int synaptics_rmi4_f1a_alloc_mem(struct synaptics_rmi4_data *rmi4_data,
 {
 	int retval;
 	struct synaptics_rmi4_f1a_handle *f1a;
+	pr_debug("%s is called\n",__func__);
 
 	f1a = kzalloc(sizeof(*f1a), GFP_KERNEL);
 	if (!f1a) {
@@ -2617,6 +2980,7 @@ static int synaptics_rmi4_f1a_button_map(struct synaptics_rmi4_data *rmi4_data,
 	struct synaptics_rmi4_f1a_handle *f1a = fhandler->data;
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
 	offset = f1a->button_query.has_general_control +
 			f1a->button_query.has_interrupt_enable +
@@ -2686,6 +3050,7 @@ static int synaptics_rmi4_f1a_button_map(struct synaptics_rmi4_data *rmi4_data,
 static void synaptics_rmi4_f1a_kfree(struct synaptics_rmi4_fn *fhandler)
 {
 	struct synaptics_rmi4_f1a_handle *f1a = fhandler->data;
+	pr_debug("%s is called\n",__func__);
 
 	if (f1a) {
 		kfree(f1a->button_control.txrx_map);
@@ -2704,6 +3069,7 @@ static int synaptics_rmi4_f1a_init(struct synaptics_rmi4_data *rmi4_data,
 		unsigned int intr_count)
 {
 	int retval;
+	pr_debug("%s is called\n",__func__);
 
 	fhandler->fn_number = fd->fn_number;
 	fhandler->num_of_data_sources = fd->intr_src_count;
@@ -2733,6 +3099,7 @@ static void synaptics_rmi4_empty_fn_list(struct synaptics_rmi4_data *rmi4_data)
 	struct synaptics_rmi4_fn *fhandler;
 	struct synaptics_rmi4_fn *fhandler_temp;
 	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
 
 	rmi = &(rmi4_data->rmi4_mod_info);
 
@@ -2762,6 +3129,7 @@ static int synaptics_rmi4_check_status(struct synaptics_rmi4_data *rmi4_data,
 	int retval;
 	int timeout = CHECK_STATUS_TIMEOUT_MS;
 	struct synaptics_rmi4_f01_device_status status;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			rmi4_data->f01_data_base_addr,
@@ -2801,20 +3169,106 @@ static int synaptics_rmi4_check_status(struct synaptics_rmi4_data *rmi4_data,
 	return 0;
 }
 
-static void synaptics_rmi4_set_configured(struct synaptics_rmi4_data *rmi4_data)
+static int synaptics_rmi4_set_charge_connected_proc(struct kc_ts_data *ts)
 {
 	int retval;
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
 	unsigned char device_ctrl;
+	pr_debug("%s is called\n",__func__);
+
+	KC_TS_DEV_DBG("%s is called.\n", __func__);
+
+	if (rmi4_data->stay_awake){
+		pr_err("%s: Firmware Updating. Skip\n", __func__);
+		return 0;
+	}
+
+	if (unlikely(!ts_config_switching)) {
+		KC_TS_DEV_DBG("%s: Skip. Disabled config switching.\n", __func__);
+		ts->config_status = ts->config_status_last;
+		return 0;
+	}
+
+	mutex_lock(&(rmi4_data->rmi4_device_ctrl_mutex));
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			rmi4_data->f01_ctrl_base_addr,
 			&device_ctrl,
 			sizeof(device_ctrl));
-	if (retval < 0) {
+	if (unlikely(retval < 0)) {
+		pr_err("%s: Failed to get connected\n", __func__);
+		goto done;
+	}
+
+	if (!ts->config_status) {
+		device_ctrl &= ~CONNECTED;
+		device_ctrl &= ~NO_SLEEP_ON;
+	} else {
+		device_ctrl |= CONNECTED;
+		device_ctrl |= NO_SLEEP_ON;
+	}
+
+	retval = synaptics_rmi4_reg_write(rmi4_data,
+			rmi4_data->f01_ctrl_base_addr,
+			&device_ctrl,
+			sizeof(device_ctrl));
+	if (unlikely(retval < 0)) {
+		pr_err("%s: Failed to set connected\n", __func__);
+		goto done;
+	}
+
+#ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_TEST_REPORTING_v26
+	synaptics_rmi4_force_update(rmi4_data);
+#endif
+	ts->config_status_last = ts->config_status;
+	pr_warn("%s: Set to Config Status %d\n", __func__, ts->config_status);
+done:
+	mutex_unlock(&(rmi4_data->rmi4_device_ctrl_mutex));
+	KC_TS_DEV_DBG("%s is completed.\n", __func__);
+
+	return retval;
+}
+
+static int synaptics_rmi4_set_charge_connected(struct kc_ts_data *ts)
+{
+	int retval;
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
+	pr_debug("%s is called\n",__func__);
+
+	KC_TS_DEV_DBG("%s is called.\n", __func__);
+
+	if (rmi4_data->suspend) {
+		pr_err("%s: Suspended. Skip\n", __func__);
+		return 0;
+	}
+
+	if (ts->config_status_last == ts->config_status)
+		return 0;
+
+	retval = synaptics_rmi4_set_charge_connected_proc(ts);
+
+	KC_TS_DEV_DBG("%s is completed.\n", __func__);
+	return retval;
+}
+
+static void synaptics_rmi4_set_configured(struct synaptics_rmi4_data *rmi4_data)
+{
+	int retval;
+	unsigned char device_ctrl;
+	pr_debug("%s is called\n",__func__);
+
+	mutex_lock(&(rmi4_data->rmi4_device_ctrl_mutex));
+	retval = synaptics_rmi4_reg_read(rmi4_data,
+			rmi4_data->f01_ctrl_base_addr,
+			&device_ctrl,
+			sizeof(device_ctrl));
+	if (unlikely(retval < 0)) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to set configured\n",
 				__func__);
-		return;
+		goto done;
 	}
 
 	rmi4_data->no_sleep_setting = device_ctrl & NO_SLEEP_ON;
@@ -2824,11 +3278,14 @@ static void synaptics_rmi4_set_configured(struct synaptics_rmi4_data *rmi4_data)
 			rmi4_data->f01_ctrl_base_addr,
 			&device_ctrl,
 			sizeof(device_ctrl));
-	if (retval < 0) {
+	if (unlikely(retval < 0)) {
 		dev_err(rmi4_data->pdev->dev.parent,
 				"%s: Failed to set configured\n",
 				__func__);
 	}
+
+done:
+	mutex_unlock(&(rmi4_data->rmi4_device_ctrl_mutex));
 
 	return;
 }
@@ -2836,9 +3293,11 @@ static void synaptics_rmi4_set_configured(struct synaptics_rmi4_data *rmi4_data)
 static int synaptics_rmi4_alloc_fh(struct synaptics_rmi4_fn **fhandler,
 		struct synaptics_rmi4_fn_desc *rmi_fd, int page_number)
 {
-	*fhandler = kmalloc(sizeof(**fhandler), GFP_KERNEL);
+	*fhandler = kzalloc(sizeof(**fhandler), GFP_KERNEL);
 	if (!(*fhandler))
 		return -ENOMEM;
+
+	pr_debug("%s is called\n",__func__);
 
 	(*fhandler)->full_addr.data_base =
 			(rmi_fd->data_base_addr |
@@ -2869,6 +3328,7 @@ static int synaptics_rmi4_query_device(struct synaptics_rmi4_data *rmi4_data)
 	struct synaptics_rmi4_fn_desc rmi_fd;
 	struct synaptics_rmi4_fn *fhandler;
 	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
 
 	rmi = &(rmi4_data->rmi4_mod_info);
 
@@ -3015,6 +3475,33 @@ rescan_pdt:
 			case SYNAPTICS_RMI4_F35:
 				f35found = true;
 				break;
+			case SYNAPTICS_RMI4_F51:
+#ifdef USE_DATA_SERVER
+				if (rmi_fd.intr_src_count == 0)
+					break;
+
+				retval = synaptics_rmi4_alloc_fh(&fhandler,
+						&rmi_fd, page_number);
+				if (retval < 0) {
+					dev_err(rmi4_data->pdev->dev.parent,
+							"%s: Failed to alloc for F%d\n",
+							__func__,
+							rmi_fd.fn_number);
+					return retval;
+				}
+
+				fhandler->fn_number = rmi_fd.fn_number;
+				fhandler->num_of_data_sources =
+						rmi_fd.intr_src_count;
+				synaptics_rmi4_set_intr_mask(fhandler, &rmi_fd,
+						intr_count);
+#endif
+#ifdef F51_DISCRETE_FORCE
+				rmi4_data->f51_query_base_addr =
+						rmi_fd.query_base_addr |
+						(page_number << 8);
+#endif
+				break;
 			}
 
 			/* Accumulate the interrupt count */
@@ -3120,7 +3607,7 @@ flash_prog_mode:
 	}
 
 	if (rmi4_data->f11_wakeup_gesture || rmi4_data->f12_wakeup_gesture)
-		rmi4_data->enable_wakeup_gesture = rmi4_data->wakeup_gesture_en;
+		rmi4_data->enable_wakeup_gesture = WAKEUP_GESTURE;
 	else
 		rmi4_data->enable_wakeup_gesture = false;
 
@@ -3132,16 +3619,12 @@ flash_prog_mode:
 static int synaptics_rmi4_gpio_setup(int gpio, bool config, int dir, int state)
 {
 	int retval = 0;
-	unsigned char buf[16];
+	pr_debug("%s is called\n",__func__);
 
 	if (config) {
-		retval = snprintf(buf, ARRAY_SIZE(buf), "dsx_gpio_%u\n", gpio);
-		if (retval >= 16)
-			return -EINVAL;
-
-		retval = gpio_request(gpio, buf);
+		retval = gpio_request(gpio, "synaptics_dsx_gpio");
 		if (retval) {
-			pr_err("%s: Failed to get gpio %d (code: %d)",
+			pr_err("%s: Failed to request gpio %d (code: %d)",
 					__func__, gpio, retval);
 			return retval;
 		}
@@ -3168,16 +3651,23 @@ static void synaptics_rmi4_set_params(struct synaptics_rmi4_data *rmi4_data)
 	struct synaptics_rmi4_f1a_handle *f1a;
 	struct synaptics_rmi4_fn *fhandler;
 	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
 
 	rmi = &(rmi4_data->rmi4_mod_info);
 
+	if(!rmi4_data->sensor_max_x)
+		rmi4_data->sensor_max_x = MAX_POSITION_X;
 	input_set_abs_params(rmi4_data->input_dev,
 			ABS_MT_POSITION_X, 0,
 			rmi4_data->sensor_max_x, 0, 0);
+	if(!rmi4_data->sensor_max_y)
+		rmi4_data->sensor_max_y = MAX_POSITION_Y;
 	input_set_abs_params(rmi4_data->input_dev,
 			ABS_MT_POSITION_Y, 0,
 			rmi4_data->sensor_max_y, 0, 0);
 #ifdef REPORT_2D_W
+	if(!rmi4_data->max_touch_width)
+		rmi4_data->max_touch_width = MAX_F12_TOUCH_WIDTH;
 	input_set_abs_params(rmi4_data->input_dev,
 			ABS_MT_TOUCH_MAJOR, 0,
 			rmi4_data->max_touch_width, 0, 0);
@@ -3189,12 +3679,23 @@ static void synaptics_rmi4_set_params(struct synaptics_rmi4_data *rmi4_data)
 #ifdef REPORT_2D_PRESSURE
 	if (rmi4_data->report_pressure) {
 		input_set_abs_params(rmi4_data->input_dev,
-				ABS_MT_PRESSURE, 0,
-				MAX_F12_TOUCH_PRESSURE, 0, 0);
+				ABS_MT_PRESSURE, rmi4_data->force_min,
+				rmi4_data->force_max, 0, 0);
 	}
+#elif defined(F51_DISCRETE_FORCE)
+	input_set_abs_params(rmi4_data->input_dev,
+			ABS_MT_PRESSURE, 0,
+			FORCE_LEVEL_MAX, 0, 0);
+#elif defined(REPORT_2D_Z)
+	if(!rmi4_data->max_pressure)
+		rmi4_data->max_pressure = MAX_PRESSURE;
+	input_set_abs_params(rmi4_data->input_dev, ABS_MT_PRESSURE, 0,
+			rmi4_data->max_pressure, 0, 0);
 #endif
 
 #ifdef TYPE_B_PROTOCOL
+	if(!rmi4_data->num_of_fingers)
+		rmi4_data->num_of_fingers = MAX_FINGERS;
 #ifdef KERNEL_ABOVE_3_6
 	input_mt_init_slots(rmi4_data->input_dev,
 			rmi4_data->num_of_fingers, INPUT_MT_DIRECT);
@@ -3243,6 +3744,7 @@ static int synaptics_rmi4_set_input_dev(struct synaptics_rmi4_data *rmi4_data)
 	int retval;
 	const struct synaptics_dsx_board_data *bdata =
 				rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
 	rmi4_data->input_dev = input_allocate_device();
 	if (rmi4_data->input_dev == NULL) {
@@ -3350,11 +3852,40 @@ err_input_device:
 	return retval;
 }
 
+static void synaptics_rmi4_hw_reset(struct synaptics_rmi4_data *rmi4_data)
+{
+	int i;
+	const struct synaptics_dsx_board_data *bdata =
+			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
+
+	if (bdata->reset_gpio >= 0) {
+		gpio_set_value(bdata->reset_gpio, bdata->reset_on_state);
+		msleep(bdata->reset_active_ms);
+		gpio_set_value(bdata->reset_gpio, !bdata->reset_on_state);
+		msleep(HW_RESET_DELAY_MS);
+
+		for (i = 0; i < RMI4_TIMEOUT_CNT; i++) {
+			if (!gpio_get_value(bdata->irq_gpio))
+				break;
+			msleep(20);
+		}
+		if (i == RMI4_TIMEOUT_CNT) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Fail to get interrupt\n", __func__);
+			rmi4_data->abnormal_irq_state = 1;
+		}
+	}
+	dev_dbg(rmi4_data->pdev->dev.parent,
+			"%s: is completed.\n", __func__);
+}
+
 static int synaptics_rmi4_set_gpio(struct synaptics_rmi4_data *rmi4_data)
 {
 	int retval;
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_gpio_setup(
 			bdata->irq_gpio,
@@ -3381,7 +3912,7 @@ static int synaptics_rmi4_set_gpio(struct synaptics_rmi4_data *rmi4_data)
 	if (bdata->reset_gpio >= 0) {
 		retval = synaptics_rmi4_gpio_setup(
 				bdata->reset_gpio,
-				true, 1, !bdata->reset_on_state);
+				true, 1, bdata->reset_on_state);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
 					"%s: Failed to configure reset GPIO\n",
@@ -3395,12 +3926,7 @@ static int synaptics_rmi4_set_gpio(struct synaptics_rmi4_data *rmi4_data)
 		msleep(bdata->power_delay_ms);
 	}
 
-	if (bdata->reset_gpio >= 0) {
-		gpio_set_value(bdata->reset_gpio, bdata->reset_on_state);
-		msleep(bdata->reset_active_ms);
-		gpio_set_value(bdata->reset_gpio, !bdata->reset_on_state);
-		msleep(bdata->reset_delay_ms);
-	}
+	synaptics_rmi4_hw_reset(rmi4_data);
 
 	return 0;
 
@@ -3415,72 +3941,13 @@ err_gpio_irq:
 	return retval;
 }
 
-static int reg_set_optimum_mode_check(struct regulator *reg, int load_uA)
-{
-	return (regulator_count_voltages(reg) > 0) ?
-		regulator_set_optimum_mode(reg, load_uA) : 0;
-}
-
-static int synaptics_rmi4_configure_reg(struct synaptics_rmi4_data *rmi4_data,
-				bool on)
-{
-	int retval;
-
-	if (on == false)
-		goto hw_shutdown;
-
-	if (rmi4_data->pwr_reg) {
-		if (regulator_count_voltages(rmi4_data->pwr_reg) > 0) {
-			retval = regulator_set_voltage(rmi4_data->pwr_reg,
-				PWR_VTG_MIN_UV, PWR_VTG_MAX_UV);
-			if (retval) {
-				dev_err(rmi4_data->pdev->dev.parent,
-					"regulator set_vtg failed retval =%d\n",
-					retval);
-				goto err_set_vtg_pwr;
-			}
-		}
-	}
-
-	if (rmi4_data->bus_reg) {
-		if (regulator_count_voltages(rmi4_data->bus_reg) > 0) {
-			retval = regulator_set_voltage(rmi4_data->bus_reg,
-				I2C_VTG_MIN_UV, I2C_VTG_MAX_UV);
-			if (retval) {
-				dev_err(rmi4_data->pdev->dev.parent,
-					"regulator set_vtg failed retval =%d\n",
-					retval);
-				goto err_set_vtg_bus;
-			}
-		}
-	}
-
-	return 0;
-
-err_set_vtg_bus:
-	if (rmi4_data->pwr_reg &&
-		regulator_count_voltages(rmi4_data->pwr_reg) > 0)
-		regulator_set_voltage(rmi4_data->pwr_reg, 0, PWR_VTG_MAX_UV);
-err_set_vtg_pwr:
-	return retval;
-
-hw_shutdown:
-	if (rmi4_data->pwr_reg &&
-		regulator_count_voltages(rmi4_data->pwr_reg) > 0)
-		regulator_set_voltage(rmi4_data->pwr_reg, 0, PWR_VTG_MAX_UV);
-	if (rmi4_data->bus_reg &&
-		regulator_count_voltages(rmi4_data->bus_reg) > 0)
-		regulator_set_voltage(rmi4_data->bus_reg, 0, I2C_VTG_MAX_UV);
-
-	return 0;
-}
-
 static int synaptics_rmi4_get_reg(struct synaptics_rmi4_data *rmi4_data,
 		bool get)
 {
 	int retval;
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
 	if (!get) {
 		retval = 0;
@@ -3533,6 +4000,7 @@ static int synaptics_rmi4_enable_reg(struct synaptics_rmi4_data *rmi4_data,
 	int retval;
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
 
 	if (!enable) {
 		retval = 0;
@@ -3540,72 +4008,60 @@ static int synaptics_rmi4_enable_reg(struct synaptics_rmi4_data *rmi4_data,
 	}
 
 	if (rmi4_data->bus_reg) {
-		retval = reg_set_optimum_mode_check(rmi4_data->bus_reg,
-					I2C_ACTIVE_LOAD_UA);
-		if (retval < 0) {
-			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Regulator set_opt failed rc=%d\n",
-					__func__, retval);
-			return retval;
-		}
-
 		retval = regulator_enable(rmi4_data->bus_reg);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
 					"%s: Failed to enable bus pullup regulator\n",
 					__func__);
-			goto err_bus_reg_en;
+			goto exit;
 		}
 	}
 
 	if (rmi4_data->pwr_reg) {
-		retval = reg_set_optimum_mode_check(rmi4_data->pwr_reg,
-					PWR_ACTIVE_LOAD_UA);
+		retval = regulator_set_voltage(rmi4_data->pwr_reg, 2950000, 2950000);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Regulator set_opt failed rc=%d\n",
-					__func__, retval);
-			goto disable_bus_reg;
+					"%s: Failed to set voltage\n", __func__);
+			goto exit;
 		}
-
+		retval = regulator_set_optimum_mode(rmi4_data->pwr_reg, 30000);
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: Failed to set optimum\n", __func__);
+			goto exit;
+		}
+#ifdef CONFIG_BOOT_SPLASH
 		retval = regulator_enable(rmi4_data->pwr_reg);
 		if (retval < 0) {
 			dev_err(rmi4_data->pdev->dev.parent,
 					"%s: Failed to enable power regulator\n",
 					__func__);
-			goto err_pwr_reg_en;
+			goto disable_bus_reg;
 		}
+#endif
 		msleep(bdata->power_delay_ms);
 	}
 
 	return 0;
 
-err_pwr_reg_en:
-	reg_set_optimum_mode_check(rmi4_data->pwr_reg, 0);
-	goto disable_bus_reg;
-err_bus_reg_en:
-	reg_set_optimum_mode_check(rmi4_data->bus_reg, 0);
-
-	return retval;
-
 disable_pwr_reg:
-	if (rmi4_data->pwr_reg) {
-		reg_set_optimum_mode_check(rmi4_data->pwr_reg, 0);
+	if (rmi4_data->pwr_reg)
 		regulator_disable(rmi4_data->pwr_reg);
-	}
 
+#ifdef CONFIG_BOOT_SPLASH
 disable_bus_reg:
-	if (rmi4_data->bus_reg) {
-		reg_set_optimum_mode_check(rmi4_data->bus_reg, 0);
+#endif
+	if (rmi4_data->bus_reg)
 		regulator_disable(rmi4_data->bus_reg);
-	}
 
+exit:
 	return retval;
 }
 
 static int synaptics_rmi4_free_fingers(struct synaptics_rmi4_data *rmi4_data)
 {
 	unsigned char ii;
+	pr_debug("%s is called\n",__func__);
 
 	mutex_lock(&(rmi4_data->rmi4_report_mutex));
 
@@ -3614,6 +4070,16 @@ static int synaptics_rmi4_free_fingers(struct synaptics_rmi4_data *rmi4_data)
 		input_mt_slot(rmi4_data->input_dev, ii);
 		input_mt_report_slot_state(rmi4_data->input_dev,
 				MT_TOOL_FINGER, 0);
+
+		rmi4_data->touch_info[ii].x = 0;
+		rmi4_data->touch_info[ii].y = 0;
+#ifdef REPORT_2D_W
+		rmi4_data->touch_info[ii].wx = 0;
+		rmi4_data->touch_info[ii].wy = 0;
+#endif
+#ifdef REPORT_2D_Z
+		rmi4_data->touch_info[ii].z = 0;
+#endif
 	}
 #endif
 	input_report_key(rmi4_data->input_dev,
@@ -3625,17 +4091,7 @@ static int synaptics_rmi4_free_fingers(struct synaptics_rmi4_data *rmi4_data)
 #endif
 	input_sync(rmi4_data->input_dev);
 
-	if (rmi4_data->stylus_enable) {
-		input_report_key(rmi4_data->stylus_dev,
-				BTN_TOUCH, 0);
-		input_report_key(rmi4_data->stylus_dev,
-				BTN_TOOL_PEN, 0);
-		if (rmi4_data->eraser_enable) {
-			input_report_key(rmi4_data->stylus_dev,
-					BTN_TOOL_RUBBER, 0);
-		}
-		input_sync(rmi4_data->stylus_dev);
-	}
+	rmi4_data->touch_count = 0;
 
 	mutex_unlock(&(rmi4_data->rmi4_report_mutex));
 
@@ -3648,6 +4104,7 @@ static int synaptics_rmi4_sw_reset(struct synaptics_rmi4_data *rmi4_data)
 {
 	int retval;
 	unsigned char command = 0x01;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_write(rmi4_data,
 			rmi4_data->f01_cmd_base_addr,
@@ -3677,6 +4134,7 @@ static void synaptics_rmi4_rebuild_work(struct work_struct *work)
 	struct synaptics_rmi4_data *rmi4_data =
 			container_of(delayed_work, struct synaptics_rmi4_data,
 			rb_work);
+	pr_debug("%s is called\n",__func__);
 
 	mutex_lock(&(rmi4_data->rmi4_reset_mutex));
 
@@ -3749,11 +4207,58 @@ exit:
 	return;
 }
 
+static int synaptics_rmi4_reinit_device(struct synaptics_rmi4_data *rmi4_data)
+{
+	int retval;
+	struct synaptics_rmi4_fn *fhandler;
+	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
+	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
+
+	rmi = &(rmi4_data->rmi4_mod_info);
+
+	mutex_lock(&(rmi4_data->rmi4_reset_mutex));
+
+	synaptics_rmi4_free_fingers(rmi4_data);
+
+	if (!list_empty(&rmi->support_fn_list)) {
+		list_for_each_entry(fhandler, &rmi->support_fn_list, link) {
+			if (fhandler->fn_number == SYNAPTICS_RMI4_F12) {
+				synaptics_rmi4_f12_set_enables(rmi4_data, 0);
+				break;
+			}
+		}
+	}
+
+	retval = synaptics_rmi4_int_enable(rmi4_data, true);
+	if (unlikely(retval < 0))
+		goto exit;
+
+	mutex_lock(&exp_data.mutex);
+	if (!list_empty(&exp_data.list)) {
+		list_for_each_entry(exp_fhandler, &exp_data.list, link)
+			if (likely(exp_fhandler->exp_fn->reinit != NULL))
+				exp_fhandler->exp_fn->reinit(rmi4_data);
+	}
+	mutex_unlock(&exp_data.mutex);
+
+	synaptics_rmi4_set_configured(rmi4_data);
+
+	synaptics_rmi4_set_charge_connected_proc(&rmi4_data->ts);
+
+	retval = 0;
+
+exit:
+	mutex_unlock(&(rmi4_data->rmi4_reset_mutex));
+	return retval;
+}
+
 static int synaptics_rmi4_reset_device(struct synaptics_rmi4_data *rmi4_data,
 		bool rebuild)
 {
 	int retval;
 	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
+	pr_debug("%s is called\n",__func__);
 
 	if (rebuild) {
 		queue_delayed_work(rmi4_data->rb_workqueue,
@@ -3812,6 +4317,7 @@ static void synaptics_rmi4_reset_work(struct work_struct *work)
 	struct synaptics_rmi4_data *rmi4_data =
 			container_of(work, struct synaptics_rmi4_data,
 			reset_work);
+	pr_debug("%s is called\n",__func__);
 
 	timeout = FB_READY_TIMEOUT_S * 1000 / FB_READY_WAIT_MS + 1;
 
@@ -3841,12 +4347,30 @@ static void synaptics_rmi4_reset_work(struct work_struct *work)
 }
 #endif
 
+#ifdef CONFIG_BOOT_SPLASH
+static void synaptics_rmi4_fw_update_work(struct work_struct *work)
+{
+	struct synaptics_rmi4_data *rmi4_data =
+			container_of(work, struct synaptics_rmi4_data,
+			fw_update_work);
+
+	pr_info("%s is start\n", __func__);
+
+	synaptics_fw_update_dm();
+	rmi4_data->fw_updating = false;
+
+	pr_info("%s is ended\n", __func__);
+	return;
+}
+#endif /* CONFIG_BOOT_SPLASH */
+
 static void synaptics_rmi4_sleep_enable(struct synaptics_rmi4_data *rmi4_data,
 		bool enable)
 {
 	int retval;
 	unsigned char device_ctrl;
 	unsigned char no_sleep_setting = rmi4_data->no_sleep_setting;
+	pr_debug("%s is called\n",__func__);
 
 	retval = synaptics_rmi4_reg_read(rmi4_data,
 			rmi4_data->f01_ctrl_base_addr,
@@ -3886,6 +4410,7 @@ static void synaptics_rmi4_exp_fn_work(struct work_struct *work)
 	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
 	struct synaptics_rmi4_exp_fhandler *exp_fhandler_temp;
 	struct synaptics_rmi4_data *rmi4_data = exp_data.rmi4_data;
+	pr_debug("%s is called\n",__func__);
 
 	mutex_lock(&rmi4_data->rmi4_exp_init_mutex);
 	mutex_lock(&rmi4_data->rmi4_reset_mutex);
@@ -3918,6 +4443,7 @@ void synaptics_rmi4_new_function(struct synaptics_rmi4_exp_fn *exp_fn,
 		bool insert)
 {
 	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
+	pr_debug("%s is called\n",__func__);
 
 	if (!exp_data.initialized) {
 		mutex_init(&exp_data.mutex);
@@ -3960,64 +4486,299 @@ exit:
 }
 EXPORT_SYMBOL(synaptics_rmi4_new_function);
 
-static int synaptics_dsx_pinctrl_init(struct synaptics_rmi4_data *rmi4_data)
+static void synaptics_rmi4_get_touch_info(struct kc_ts_data *ts)
+{
+	int i;
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
+	pr_debug("%s is called\n",__func__);
+
+	mutex_lock(&(rmi4_data->rmi4_report_mutex));
+	if (!ts->diag_data) {
+		pr_err("%s: no data.\n",__func__);
+	}
+
+	for (i = 0; i < rmi4_data->num_of_fingers; i++) {
+		ts->diag_data->ts[i].x = rmi4_data->touch_info[i].x;
+		ts->diag_data->ts[i].y = rmi4_data->touch_info[i].y;
+		ts->diag_data->ts[i].width = rmi4_data->touch_info[i].wx;
+	}
+	ts->diag_data->diag_count = rmi4_data->touch_count;
+	mutex_unlock(&(rmi4_data->rmi4_report_mutex));
+
+	return;
+}
+
+static int synaptics_rmi4_get_status(struct kc_ts_data *ts, char *buf)
+{
+	int count = 0;
+	unsigned char config_id[32];
+	unsigned char config_id_size;
+	unsigned char ii;
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
+	pr_debug("%s is called\n",__func__);
+
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "firmware_id is [%d]\n",
+			   rmi4_data->firmware_id);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	config_id_size = synaptics_get_config_id(config_id);
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+				"Config ID = [0x");
+	for (ii = 0; ii < config_id_size; ii++) {
+		count += scnprintf(buf + count, PAGE_SIZE - count,
+				"%02x",config_id[ii]);
+	}
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+				"]\n");
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->rmi4_reset_mutex.count.counter is [%d]\n",
+			   rmi4_data->rmi4_reset_mutex.count.counter);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->rmi4_report_mutex.count.counter is [%d]\n",
+			   rmi4_data->rmi4_report_mutex.count.counter);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->rmi4_io_ctrl_mutex.count.counter is [%d]\n",
+			   rmi4_data->rmi4_io_ctrl_mutex.count.counter);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->rmi4_device_ctrl_mutex.count.counter is [%d]\n",
+			   rmi4_data->rmi4_device_ctrl_mutex.count.counter);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->ts.lock.count.counter is [%d]\n",
+			   rmi4_data->ts.lock.count.counter);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->irq_enabled is [%d]\n",
+			   rmi4_data->irq_enabled);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->suspend is [%d]\n",
+			   rmi4_data->suspend);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->sensor_sleep is [%d]\n",
+			   rmi4_data->sensor_sleep);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->ts.config_status is [%d]\n",
+			   rmi4_data->ts.config_status);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->ts.config_status_last is [%d]\n",
+			   rmi4_data->ts.config_status_last);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+	count += scnprintf(buf + count, PAGE_SIZE - count,
+			   "rmi4_data->abnormal_irq_state is [%d]\n",
+			   rmi4_data->abnormal_irq_state);
+	if (count >= PAGE_SIZE)
+		return PAGE_SIZE - 1;
+
+	return count;
+}
+
+static int synaptics_rmi4_free_fingers_proc(struct kc_ts_data *ts)
+{
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
+	pr_debug("%s is called\n",__func__);
+
+	return synaptics_rmi4_free_fingers(rmi4_data);
+}
+
+#ifdef CONFIG_TOUCH_ESD_RECOVERY
+static int synaptics_rmi4_esd_work(struct kc_ts_data *ts)
 {
 	int retval;
+	struct synaptics_rmi4_f01_device_status status;
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
 
-	/* Get pinctrl if target uses pinctrl */
-	rmi4_data->ts_pinctrl = devm_pinctrl_get((rmi4_data->pdev->dev.parent));
-	if (IS_ERR_OR_NULL(rmi4_data->ts_pinctrl)) {
-		retval = PTR_ERR(rmi4_data->ts_pinctrl);
-		dev_err(rmi4_data->pdev->dev.parent,
-			"Target does not use pinctrl %d\n", retval);
-		goto err_pinctrl_get;
-	}
+	dev_dbg(rmi4_data->pdev->dev.parent,
+		"%s is called.\n", __func__);
+	retval = synaptics_rmi4_reg_read(rmi4_data,
+			rmi4_data->f01_data_base_addr,
+			status.data,
+			sizeof(status.data));
+	if (retval < 0)
+		return retval;
 
-	rmi4_data->pinctrl_state_active
-		= pinctrl_lookup_state(rmi4_data->ts_pinctrl, "pmx_ts_active");
-	if (IS_ERR_OR_NULL(rmi4_data->pinctrl_state_active)) {
-		retval = PTR_ERR(rmi4_data->pinctrl_state_active);
-		dev_err(rmi4_data->pdev->dev.parent,
-			"Can not lookup %s pinstate %d\n",
-			PINCTRL_STATE_ACTIVE, retval);
-		goto err_pinctrl_lookup;
-	}
-
-	rmi4_data->pinctrl_state_suspend
-		= pinctrl_lookup_state(rmi4_data->ts_pinctrl, "pmx_ts_suspend");
-	if (IS_ERR_OR_NULL(rmi4_data->pinctrl_state_suspend)) {
-		retval = PTR_ERR(rmi4_data->pinctrl_state_suspend);
-		dev_dbg(rmi4_data->pdev->dev.parent,
-			"Can not lookup %s pinstate %d\n",
-			PINCTRL_STATE_SUSPEND, retval);
-		goto err_pinctrl_lookup;
-	}
-
-	rmi4_data->pinctrl_state_release
-		= pinctrl_lookup_state(rmi4_data->ts_pinctrl, "pmx_ts_release");
-	if (IS_ERR_OR_NULL(rmi4_data->pinctrl_state_release)) {
-		retval = PTR_ERR(rmi4_data->pinctrl_state_release);
-		dev_dbg(rmi4_data->pdev->dev.parent,
-			"Can not lookup %s pinstate %d\n",
-			PINCTRL_STATE_RELEASE, retval);
+	if (status.status_code == STATUS_DEVICE_FAILURE) {
+		dev_warn(rmi4_data->pdev->dev.parent,
+			"%s: Recovery processing \n", __func__);
+		disable_irq(rmi4_data->irq);
+		synaptics_rmi4_hw_reset(rmi4_data);
+		enable_irq(rmi4_data->irq);
 	}
 
 	return 0;
-
-err_pinctrl_lookup:
-	devm_pinctrl_put(rmi4_data->ts_pinctrl);
-err_pinctrl_get:
-	rmi4_data->ts_pinctrl = NULL;
-	return retval;
 }
+#endif /* CONFIG_TOUCH_ESD_RECOVERY */
+
+#ifdef CONFIG_TOUCH_ESD_RECOVERY_POR
+static void synaptics_rmi4_hw_reset_work(struct work_struct *work)
+{
+	struct synaptics_rmi4_data *rmi4_data =
+			container_of(work, struct synaptics_rmi4_data,
+			hw_reset_work);
+
+	dev_dbg(rmi4_data->pdev->dev.parent,
+		"%s is called.\n", __func__);
+
+	disable_irq(rmi4_data->irq);
+	synaptics_rmi4_hw_reset(rmi4_data);
+	enable_irq(rmi4_data->irq);
+
+	rmi4_data->running_hw_reset = false;
+
+	dev_dbg(rmi4_data->pdev->dev.parent,
+		"%s is ended.\n", __func__);
+	return;
+}
+
+int synaptics_rmi4_display_check(struct synaptics_rmi4_data *rmi4_data)
+{
+	int retval;
+	struct synaptics_rmi4_f01_device_status status;
+	pr_debug("%s is called\n",__func__);
+
+	if (!rmi4_data) {
+		pr_err("%s: ERROR: rmi4_data is NULL.\n", __func__);
+		return -1;
+	}
+
+	dev_dbg(rmi4_data->pdev->dev.parent,
+			"%s is called.\n", __func__);
+
+	if (rmi4_data->running_hw_reset) {
+		pr_err("%s: Running hw reset. Skip.\n", __func__);
+		return 0;
+	}
+	retval = synaptics_rmi4_reg_read(rmi4_data,
+			rmi4_data->f01_data_base_addr,
+			status.data,
+			sizeof(status.data));
+	if (retval < 0) {
+		pr_err("%s I2C error!\n", __func__);
+		return 1;
+	}
+
+	if (status.status_code == STATUS_DEVICE_FAILURE) {
+		dev_warn(rmi4_data->pdev->dev.parent,
+			"%s: Recovery processing \n", __func__);
+		rmi4_data->running_hw_reset = true;
+		schedule_work(&(rmi4_data->hw_reset_work));
+	}
+
+	dev_dbg(rmi4_data->pdev->dev.parent,
+		"%s is ended.\n", __func__);
+	return 0;
+}
+EXPORT_SYMBOL(synaptics_rmi4_display_check);
+#endif /* CONFIG_TOUCH_ESD_RECOVERY_POR */
+
+static int synaptics_rmi4_irq_proc(struct kc_ts_data *ts, bool enable)
+{
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
+	dev_dbg(rmi4_data->pdev->dev.parent,
+		"%s is called.\n", __func__);
+
+	if(enable){
+		dev_dbg(rmi4_data->pdev->dev.parent,
+			"%s: IRQ enable.\n", __func__);
+		enable_irq(rmi4_data->irq);
+	} else {
+		dev_dbg(rmi4_data->pdev->dev.parent,
+			"%s: IRQ disable.\n", __func__);
+		disable_irq(rmi4_data->irq);
+	}
+
+	return 0;
+}
+
+static int synaptics_rmi4_factory_lock(struct kc_ts_data *ts, bool enable)
+{
+	struct synaptics_rmi4_data *rmi4_data =
+			(struct synaptics_rmi4_data *)ts->vdata;
+#ifdef DO_STARTUP_FW_UPDATE
+	unsigned long rc;
+#endif
+	dev_dbg(rmi4_data->pdev->dev.parent,
+		"%s is called.\n", __func__);
+
+#ifdef DO_STARTUP_FW_UPDATE
+	if (!rmi4_data->suspend_enabled) {
+		rc = wait_for_completion_interruptible_timeout(&rmi4_data->fw_update_done, 60 * HZ);
+		if (rc <= 0) {
+			pr_err("%s 1: wait timeout failed. rc = %ld\n", __func__, rc);
+		}
+		rc = wait_for_completion_interruptible_timeout(&rmi4_data->first_suspend_done, 30 * HZ);
+		if (rc <= 0) {
+			pr_err("%s 2: wait timeout failed. rc = %ld\n", __func__, rc);
+		}
+		rmi4_data->suspend_enabled = true;
+	}
+#endif
+	if(enable){
+		dev_info(rmi4_data->pdev->dev.parent,
+			"%s: Factory Lock.\n", __func__);
+		rmi4_data->state_flg = true;
+		init_completion(&rmi4_data->factory_lock_done);
+	} else {
+		dev_info(rmi4_data->pdev->dev.parent,
+			"%s: Factory Unlock.\n", __func__);
+		rmi4_data->state_flg = false;
+		complete(&rmi4_data->factory_lock_done);
+	}
+
+	return 0;
+}
+
+
+
+static const struct kc_ts_operations synaptics_operations = {
+	.get_touch_info		= synaptics_rmi4_get_touch_info,
+	.get_status		= synaptics_rmi4_get_status,
+	.free_fingers		= synaptics_rmi4_free_fingers_proc,
+#ifdef CONFIG_TOUCH_ESD_RECOVERY
+	.esd_proc		= synaptics_rmi4_esd_work,
+#else /* CONFIG_TOUCH_ESD_RECOVERY */
+	.esd_proc		= NULL,
+#endif /* CONFIG_TOUCH_ESD_RECOVERY */
+	.set_conf		= synaptics_rmi4_set_charge_connected,
+	.irq_proc		= synaptics_rmi4_irq_proc,
+	.factory_lock		= synaptics_rmi4_factory_lock,
+};
 
 static int synaptics_rmi4_probe(struct platform_device *pdev)
 {
 	int retval;
+#ifdef CONFIG_BOOT_SPLASH
 	unsigned char attr_count;
+	int i;
+#endif
 	struct synaptics_rmi4_data *rmi4_data;
 	const struct synaptics_dsx_hw_interface *hw_if;
 	const struct synaptics_dsx_board_data *bdata;
+	pr_debug("%s is called\n",__func__);
 
 	hw_if = pdev->dev.platform_data;
 	if (!hw_if) {
@@ -4043,14 +4804,22 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+	pr_err("%s: pass pointer to Display\n", __func__);
+	synaptics_rmi4_display_touch(rmi4_data);
+
 	rmi4_data->pdev = pdev;
 	rmi4_data->current_page = MASK_8BIT;
 	rmi4_data->hw_if = hw_if;
+#ifndef CONFIG_BOOT_SPLASH
+	rmi4_data->suspend = true;
+#else
 	rmi4_data->suspend = false;
+#endif
 	rmi4_data->irq_enabled = false;
 	rmi4_data->fingers_on_2d = false;
-	rmi4_data->wakeup_gesture_en = bdata->wakeup_gesture_en;
+	rmi4_data->fw_updating = false;
 
+	rmi4_data->state_flg = false;
 	rmi4_data->reset_device = synaptics_rmi4_reset_device;
 	rmi4_data->irq_enable = synaptics_rmi4_irq_enable;
 	rmi4_data->sleep_enable = synaptics_rmi4_sleep_enable;
@@ -4060,6 +4829,9 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 	mutex_init(&(rmi4_data->rmi4_report_mutex));
 	mutex_init(&(rmi4_data->rmi4_io_ctrl_mutex));
 	mutex_init(&(rmi4_data->rmi4_exp_init_mutex));
+	mutex_init(&(rmi4_data->rmi4_device_ctrl_mutex));
+	mutex_init(&(rmi4_data->rmi4_irq_enable_mutex));
+	mutex_init(&(rmi4_data->rmi4_status_read_mutex));
 
 	platform_set_drvdata(pdev, rmi4_data);
 
@@ -4073,14 +4845,6 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 		goto err_get_reg;
 	}
 
-	retval = synaptics_rmi4_configure_reg(rmi4_data, true);
-	if (retval < 0) {
-		dev_err(&pdev->dev,
-				"%s: Failed to configure regulators\n",
-				__func__);
-		goto err_configure_reg;
-	}
-
 	retval = synaptics_rmi4_enable_reg(rmi4_data, true);
 	if (retval < 0) {
 		dev_err(&pdev->dev,
@@ -4089,21 +4853,36 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 		goto err_enable_reg;
 	}
 
-	retval = synaptics_dsx_pinctrl_init(rmi4_data);
-	if (!retval && rmi4_data->ts_pinctrl) {
-		/*
-		* Pinctrl handle is optional. If pinctrl handle is found
-		* let pins to be configured in active state. If not
-		* found continue further without error.
-		*/
-		retval = pinctrl_select_state(rmi4_data->ts_pinctrl,
-		rmi4_data->pinctrl_state_active);
+#ifdef DO_STARTUP_FW_UPDATE
+	rmi4_data->suspend_enabled = false;
+	init_completion(&rmi4_data->fw_update_done);
+	init_completion(&rmi4_data->first_suspend_done);
+#endif
+	retval = synaptics_pinctrl_init(rmi4_data);
+	if (retval < 0) {
+		dev_err(&pdev->dev,
+				"%s: Failed to set pinctrl\n",
+				__func__);
+	    goto err_enable_reg;
+	}
+
+#ifdef CONFIG_BOOT_SPLASH
+	if(bdata->panel_chk_gpio > 0){
+		retval = synaptics_rmi4_chk_tpic(rmi4_data);
 		if (retval < 0) {
 			dev_err(&pdev->dev,
-				"%s: Failed to select %s pinstate %d\n",
-				__func__, PINCTRL_STATE_ACTIVE, retval);
+					"%s: No TouchPanel IC\n",
+					__func__);
+			goto err_no_ic;
 		}
 	}
+
+#ifdef CONFIG_USE_GPIOMUX
+	msm_gpiomux_install(synaptics_rmi4_act_config, ARRAY_SIZE(synaptics_rmi4_act_config));
+#else
+	synaptics_rmi4_i2c_pinctrl_select(rmi4_data, 1);
+	synaptics_rmi4_pinctrl_select(rmi4_data, true);
+#endif /* CONFIG_USE_GPIOMUX */
 	retval = synaptics_rmi4_set_gpio(rmi4_data);
 	if (retval < 0) {
 		dev_err(&pdev->dev,
@@ -4130,9 +4909,8 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 		goto err_set_input_dev;
 	}
 
+#ifdef CONFIG_REGISTER_FB
 #ifdef CONFIG_FB
-	INIT_WORK(&rmi4_data->fb_notify_work,
-		  synaptics_rmi4_fb_notify_resume_work);
 	rmi4_data->fb_notifier.notifier_call = synaptics_rmi4_fb_notifier_cb;
 	retval = fb_register_client(&rmi4_data->fb_notifier);
 	if (retval < 0) {
@@ -4140,6 +4918,7 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 				"%s: Failed to register fb notifier client\n",
 				__func__);
 	}
+#endif
 #endif
 
 #ifdef USE_EARLYSUSPEND
@@ -4196,54 +4975,278 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 		}
 	}
 
+	rmi4_data->ts.dev = rmi4_data->pdev->dev.parent;
+	rmi4_data->ts.tops = &synaptics_operations;
+	rmi4_data->ts.vdata = rmi4_data;
+#ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_I2C_v26
+	i2c_set_clientdata(to_i2c_client(rmi4_data->pdev->dev.parent), &(rmi4_data->ts));
+#endif
+
+	retval = kc_ts_probe(&rmi4_data->ts);
+	if (retval < 0) {
+		dev_err(&rmi4_data->pdev->dev,
+				"%s: Failed to create kc cdev/sysfs\n",
+				__func__);
+		goto err_sysfs;
+	}
+	rmi4_data->ts.config_status_last = TS_CHARGE_CABLE;
+	rmi4_data->ts.config_status = TS_CHARGE_CABLE;
+
 	rmi4_data->rb_workqueue =
 			create_singlethread_workqueue("dsx_rebuild_workqueue");
-	if (!rmi4_data->rb_workqueue) {
-		retval = -ENOMEM;
-		goto err_rb_workqueue;
-	}
 	INIT_DELAYED_WORK(&rmi4_data->rb_work, synaptics_rmi4_rebuild_work);
 
+	rmi4_data->status_read_workqueue =
+			create_singlethread_workqueue("resume_status_read_workqueue");
+	INIT_WORK(&rmi4_data->status_read_work, synaptics_rmi4_status_read_work);
+
 	exp_data.workqueue = create_singlethread_workqueue("dsx_exp_workqueue");
-	if (!exp_data.workqueue) {
-		retval = -ENOMEM;
-		goto err_exp_data_workqueue;
-	}
 	INIT_DELAYED_WORK(&exp_data.work, synaptics_rmi4_exp_fn_work);
 	exp_data.rmi4_data = rmi4_data;
 	exp_data.queue_work = true;
-	queue_delayed_work(exp_data.workqueue, &exp_data.work, 0);
+	queue_delayed_work(exp_data.workqueue,
+			&exp_data.work,
+			0);
 
 #ifdef FB_READY_RESET
 	rmi4_data->reset_workqueue =
 			create_singlethread_workqueue("dsx_reset_workqueue");
-	if (!rmi4_data->reset_workqueue) {
-		retval = -ENOMEM;
-		goto err_reset_workqueue;
+	INIT_WORK(&rmi4_data->reset_work, synaptics_rmi4_reset_work);
+	queue_work(rmi4_data->reset_workqueue, &rmi4_data->reset_work);
+#endif
+	INIT_WORK(&rmi4_data->fw_update_work, synaptics_rmi4_fw_update_work);
+#ifdef CONFIG_TOUCH_ESD_RECOVERY_POR
+	INIT_WORK(&rmi4_data->hw_reset_work, synaptics_rmi4_hw_reset_work);
+#endif /* CONFIG_TOUCH_ESD_RECOVERY_POR */
+
+#endif /* CONFIG_BOOT_SPLASH */
+	return retval;
+
+#ifdef CONFIG_BOOT_SPLASH
+err_sysfs:
+	for (i = 0; i < attr_count; i++) {
+		sysfs_remove_file(&rmi4_data->input_dev->dev.kobj,
+				&attrs[i].attr);
 	}
+
+err_virtual_buttons:
+	if (rmi4_data->board_prop_dir) {
+		sysfs_remove_file(rmi4_data->board_prop_dir,
+				&virtual_key_map_attr.attr);
+		kobject_put(rmi4_data->board_prop_dir);
+	}
+
+	synaptics_rmi4_irq_enable(rmi4_data, false, false);
+
+err_enable_irq:
+#ifdef CONFIG_REGISTER_FB
+#ifdef CONFIG_FB
+	fb_unregister_client(&rmi4_data->fb_notifier);
+#endif
+#endif
+#ifdef USE_EARLYSUSPEND
+	unregister_early_suspend(&rmi4_data->early_suspend);
+#endif
+
+	synaptics_rmi4_empty_fn_list(rmi4_data);
+	input_unregister_device(rmi4_data->input_dev);
+	rmi4_data->input_dev = NULL;
+#ifdef USE_DATA_SERVER
+	memset(&interrupt_signal, 0, sizeof(interrupt_signal));
+	interrupt_signal.si_signo = SIGIO;
+	interrupt_signal.si_code = SI_USER;
+#endif
+
+err_set_input_dev:
+	synaptics_rmi4_gpio_setup(bdata->irq_gpio, false, 0, 0);
+
+	if (bdata->reset_gpio >= 0)
+		synaptics_rmi4_gpio_setup(bdata->reset_gpio, false, 0, 0);
+
+	if (bdata->power_gpio >= 0)
+		synaptics_rmi4_gpio_setup(bdata->power_gpio, false, 0, 0);
+
+err_ui_hw_init:
+err_set_gpio:
+#ifdef CONFIG_USE_GPIOMUX
+	msm_gpiomux_install(synaptics_rmi4_sus_config, ARRAY_SIZE(synaptics_rmi4_sus_config));
+#else
+    synaptics_rmi4_pinctrl_select(rmi4_data, false);
+	synaptics_rmi4_i2c_pinctrl_select(rmi4_data, 0);
+#endif /* CONFIG_USE_GPIOMUX */
+    synaptics_rmi4_enable_reg(rmi4_data, false);
+
+#endif
+#ifdef CONFIG_BOOT_SPLASH
+err_no_ic:
+#endif
+err_enable_reg:
+	synaptics_rmi4_get_reg(rmi4_data, false);
+
+err_get_reg:
+	kfree(rmi4_data);
+
+	pr_err("%s: set NULL pointer to Display\n", __func__);
+	synaptics_rmi4_display_touch(NULL);
+	return retval;
+}
+
+#ifndef CONFIG_BOOT_SPLASH
+static int synaptics_rmi4_probe_exec(struct synaptics_rmi4_data *rmi4_data)
+{
+	int retval;
+	unsigned char attr_count;
+	const struct synaptics_dsx_board_data *bdata;
+	pr_debug("%s is called\n",__func__);
+
+	bdata = rmi4_data->hw_if->board_data;
+	if (!bdata) {
+		pr_err("%s: No board data found\n",
+				__func__);
+		return -EINVAL;
+	}
+	if(bdata->panel_chk_gpio > 0){
+		retval = synaptics_rmi4_chk_tpic(rmi4_data);
+		if (retval < 0) {
+			pr_err("%s: No TouchPanel IC\n",
+					__func__);
+			goto err_no_ic;
+		}
+	}
+
+#ifdef CONFIG_USE_GPIOMUX
+	msm_gpiomux_install(synaptics_rmi4_act_config, ARRAY_SIZE(synaptics_rmi4_act_config));
+#else
+    synaptics_rmi4_i2c_pinctrl_select(rmi4_data, 1);
+    synaptics_rmi4_pinctrl_select(rmi4_data, true);
+#endif /* CONFIG_USE_GPIOMUX */
+
+	retval = synaptics_rmi4_set_gpio(rmi4_data);
+	if (retval < 0) {
+		pr_err("%s: Failed to set up GPIO's\n",
+				__func__);
+		goto err_set_gpio;
+	}
+
+	if (rmi4_data->hw_if->ui_hw_init) {
+		retval = rmi4_data->hw_if->ui_hw_init(rmi4_data);
+		if (retval < 0) {
+			pr_err("%s: Failed to initialize hardware interface\n",
+					__func__);
+			goto err_ui_hw_init;
+		}
+	}
+
+	retval = synaptics_rmi4_set_input_dev(rmi4_data);
+	if (retval < 0) {
+		pr_err("%s: Failed to set up input device\n",
+				__func__);
+		goto err_set_input_dev;
+	}
+
+#ifdef CONFIG_REGISTER_FB
+#ifdef CONFIG_FB
+	rmi4_data->fb_notifier.notifier_call = synaptics_rmi4_fb_notifier_cb;
+	retval = fb_register_client(&rmi4_data->fb_notifier);
+	if (retval < 0) {
+		pr_err("%s: Failed to register fb notifier client\n",
+				__func__);
+	}
+#endif
+#endif
+
+#ifdef USE_EARLYSUSPEND
+	rmi4_data->early_suspend.level = EARLY_SUSPEND_LEVEL_BLANK_SCREEN + 1;
+	rmi4_data->early_suspend.suspend = synaptics_rmi4_early_suspend;
+	rmi4_data->early_suspend.resume = synaptics_rmi4_late_resume;
+	register_early_suspend(&rmi4_data->early_suspend);
+#endif
+
+	if (!exp_data.initialized) {
+		mutex_init(&exp_data.mutex);
+		INIT_LIST_HEAD(&exp_data.list);
+		exp_data.initialized = true;
+	}
+
+	rmi4_data->irq = gpio_to_irq(bdata->irq_gpio);
+
+	retval = synaptics_rmi4_irq_enable(rmi4_data, true, false);
+	if (retval < 0) {
+		pr_err("%s: Failed to enable attention interrupt\n",
+				__func__);
+		goto err_enable_irq;
+	}
+
+	if (vir_button_map->nbuttons) {
+		rmi4_data->board_prop_dir = kobject_create_and_add(
+				"board_properties", NULL);
+		if (!rmi4_data->board_prop_dir) {
+			pr_err("%s: Failed to create board_properties directory\n",
+					__func__);
+			goto err_virtual_buttons;
+		} else {
+			retval = sysfs_create_file(rmi4_data->board_prop_dir,
+					&virtual_key_map_attr.attr);
+			if (retval < 0) {
+				pr_err("%s: Failed to create virtual key map file\n",
+						__func__);
+				goto err_virtual_buttons;
+			}
+		}
+	}
+
+	for (attr_count = 0; attr_count < ARRAY_SIZE(attrs); attr_count++) {
+		retval = sysfs_create_file(&rmi4_data->input_dev->dev.kobj,
+				&attrs[attr_count].attr);
+		if (retval < 0) {
+			pr_err("%s: Failed to create sysfs attributes\n",
+					__func__);
+			goto err_sysfs;
+		}
+	}
+
+	rmi4_data->ts.dev = rmi4_data->pdev->dev.parent;
+	rmi4_data->ts.tops = &synaptics_operations;
+	rmi4_data->ts.vdata = rmi4_data;
+#ifdef CONFIG_TOUCHSCREEN_SYNAPTICS_DSX_I2C_v26
+	i2c_set_clientdata(to_i2c_client(rmi4_data->pdev->dev.parent), &(rmi4_data->ts));
+#endif
+
+	retval = kc_ts_probe(&rmi4_data->ts);
+	if (retval < 0) {
+		dev_err(&rmi4_data->pdev->dev,
+				"%s: Failed to create kc cdev/sysfs\n",
+				__func__);
+		goto err_sysfs;
+	}
+	rmi4_data->ts.config_status_last = TS_CHARGE_CABLE;
+	rmi4_data->ts.config_status = TS_CHARGE_CABLE;
+
+	rmi4_data->rb_workqueue =
+			create_singlethread_workqueue("dsx_rebuild_workqueue");
+	INIT_DELAYED_WORK(&rmi4_data->rb_work, synaptics_rmi4_rebuild_work);
+
+	exp_data.workqueue = create_singlethread_workqueue("dsx_exp_workqueue");
+	INIT_DELAYED_WORK(&exp_data.work, synaptics_rmi4_exp_fn_work);
+	exp_data.rmi4_data = rmi4_data;
+	exp_data.queue_work = true;
+	queue_delayed_work(exp_data.workqueue,
+			&exp_data.work,
+			0);
+
+#ifdef FB_READY_RESET
+	rmi4_data->reset_workqueue =
+			create_singlethread_workqueue("dsx_reset_workqueue");
 	INIT_WORK(&rmi4_data->reset_work, synaptics_rmi4_reset_work);
 	queue_work(rmi4_data->reset_workqueue, &rmi4_data->reset_work);
 #endif
 
-	/* Initialize secure touch */
-	synaptics_secure_touch_init(rmi4_data);
-	synaptics_secure_touch_stop(rmi4_data, true);
+#ifdef CONFIG_TOUCH_ESD_RECOVERY_POR
+	INIT_WORK(&rmi4_data->hw_reset_work, synaptics_rmi4_hw_reset_work);
+#endif /* CONFIG_TOUCH_ESD_RECOVERY_POR */
 
 	return retval;
 
-#ifdef FB_READY_RESET
-err_reset_workqueue:
-#endif
-	cancel_delayed_work_sync(&exp_data.work);
-	flush_workqueue(exp_data.workqueue);
-	destroy_workqueue(exp_data.workqueue);
-
-err_exp_data_workqueue:
-	cancel_delayed_work_sync(&rmi4_data->rb_work);
-	flush_workqueue(rmi4_data->rb_workqueue);
-	destroy_workqueue(rmi4_data->rb_workqueue);
-
-err_rb_workqueue:
 err_sysfs:
 	for (attr_count--; attr_count >= 0; attr_count--) {
 		sysfs_remove_file(&rmi4_data->input_dev->dev.kobj,
@@ -4260,8 +5263,10 @@ err_virtual_buttons:
 	synaptics_rmi4_irq_enable(rmi4_data, false, false);
 
 err_enable_irq:
+#ifdef CONFIG_REGISTER_FB
 #ifdef CONFIG_FB
 	fb_unregister_client(&rmi4_data->fb_notifier);
+#endif
 #endif
 
 #ifdef USE_EARLYSUSPEND
@@ -4271,10 +5276,6 @@ err_enable_irq:
 	synaptics_rmi4_empty_fn_list(rmi4_data);
 	input_unregister_device(rmi4_data->input_dev);
 	rmi4_data->input_dev = NULL;
-	if (rmi4_data->stylus_enable) {
-		input_unregister_device(rmi4_data->stylus_dev);
-		rmi4_data->stylus_dev = NULL;
-	}
 
 err_set_input_dev:
 	synaptics_rmi4_gpio_setup(bdata->irq_gpio, false, 0, 0);
@@ -4287,41 +5288,30 @@ err_set_input_dev:
 
 err_ui_hw_init:
 err_set_gpio:
+err_no_ic:
 	synaptics_rmi4_enable_reg(rmi4_data, false);
 
-	if (rmi4_data->ts_pinctrl) {
-		if (IS_ERR_OR_NULL(rmi4_data->pinctrl_state_release)) {
-			devm_pinctrl_put(rmi4_data->ts_pinctrl);
-			rmi4_data->ts_pinctrl = NULL;
-		} else {
-			retval = pinctrl_select_state(
-			rmi4_data->ts_pinctrl,
-			rmi4_data->pinctrl_state_release);
-			if (retval)
-				dev_err(&pdev->dev,
-					"%s: Failed to create sysfs attributes\n",
-					__func__);
-		}
-	}
-
-err_enable_reg:
-	synaptics_rmi4_get_reg(rmi4_data, false);
-
-err_configure_reg:
-	synaptics_rmi4_configure_reg(rmi4_data, false);
-err_get_reg:
 	kfree(rmi4_data);
+
+	pr_err("%s: set NULL pointer to Display\n", __func__);
+	synaptics_rmi4_display_touch(NULL);
 
 	return retval;
 }
+#endif
 
 static int synaptics_rmi4_remove(struct platform_device *pdev)
 {
 	unsigned char attr_count;
-	int err;
 	struct synaptics_rmi4_data *rmi4_data = platform_get_drvdata(pdev);
 	const struct synaptics_dsx_board_data *bdata =
 			rmi4_data->hw_if->board_data;
+	pr_debug("%s is called\n",__func__);
+
+#ifdef CONFIG_TOUCH_ESD_RECOVERY_POR
+		cancel_work_sync(&rmi4_data->hw_reset_work);
+		rmi4_data->running_hw_reset = false;
+#endif /* CONFIG_TOUCH_ESD_RECOVERY_POR */
 
 #ifdef FB_READY_RESET
 	cancel_work_sync(&rmi4_data->reset_work);
@@ -4337,6 +5327,10 @@ static int synaptics_rmi4_remove(struct platform_device *pdev)
 	flush_workqueue(rmi4_data->rb_workqueue);
 	destroy_workqueue(rmi4_data->rb_workqueue);
 
+	cancel_work_sync(&rmi4_data->status_read_work);
+	flush_workqueue(rmi4_data->status_read_workqueue);
+	destroy_workqueue(rmi4_data->status_read_workqueue);
+
 	for (attr_count = 0; attr_count < ARRAY_SIZE(attrs); attr_count++) {
 		sysfs_remove_file(&rmi4_data->input_dev->dev.kobj,
 				&attrs[attr_count].attr);
@@ -4350,8 +5344,10 @@ static int synaptics_rmi4_remove(struct platform_device *pdev)
 
 	synaptics_rmi4_irq_enable(rmi4_data, false, false);
 
+#ifdef CONFIG_REGISTER_FB
 #ifdef CONFIG_FB
 	fb_unregister_client(&rmi4_data->fb_notifier);
+#endif
 #endif
 
 #ifdef USE_EARLYSUSPEND
@@ -4374,26 +5370,10 @@ static int synaptics_rmi4_remove(struct platform_device *pdev)
 	if (bdata->power_gpio >= 0)
 		synaptics_rmi4_gpio_setup(bdata->power_gpio, false, 0, 0);
 
-
-	if (rmi4_data->ts_pinctrl) {
-		if (IS_ERR_OR_NULL(rmi4_data->pinctrl_state_release)) {
-			devm_pinctrl_put(rmi4_data->ts_pinctrl);
-			rmi4_data->ts_pinctrl = NULL;
-		} else {
-			err = pinctrl_select_state(
-			rmi4_data->ts_pinctrl,
-			rmi4_data->pinctrl_state_release);
-			if (err)
-				dev_err(&pdev->dev,
-					"Failed to select release pinctrl state %d\n",
-					err);
-		}
-	}
-
 	synaptics_rmi4_enable_reg(rmi4_data, false);
-	synaptics_rmi4_configure_reg(rmi4_data, false);
 	synaptics_rmi4_get_reg(rmi4_data, false);
 
+	kc_ts_remove(&rmi4_data->ts);
 	kfree(rmi4_data);
 
 	return 0;
@@ -4406,6 +5386,7 @@ static void synaptics_rmi4_f11_wg(struct synaptics_rmi4_data *rmi4_data,
 	unsigned char reporting_control;
 	struct synaptics_rmi4_fn *fhandler;
 	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
 
 	rmi = &(rmi4_data->rmi4_mod_info);
 
@@ -4454,6 +5435,7 @@ static void synaptics_rmi4_f12_wg(struct synaptics_rmi4_data *rmi4_data,
 	struct synaptics_rmi4_f12_extra_data *extra_data;
 	struct synaptics_rmi4_fn *fhandler;
 	struct synaptics_rmi4_device_info *rmi;
+	pr_debug("%s is called\n",__func__);
 
 	rmi = &(rmi4_data->rmi4_mod_info);
 
@@ -4498,6 +5480,7 @@ static void synaptics_rmi4_f12_wg(struct synaptics_rmi4_data *rmi4_data,
 static void synaptics_rmi4_wakeup_gesture(struct synaptics_rmi4_data *rmi4_data,
 		bool enable)
 {
+	pr_debug("%s is called\n",__func__);
 	if (rmi4_data->f11_wakeup_gesture)
 		synaptics_rmi4_f11_wg(rmi4_data, enable);
 	else if (rmi4_data->f12_wakeup_gesture)
@@ -4505,16 +5488,8 @@ static void synaptics_rmi4_wakeup_gesture(struct synaptics_rmi4_data *rmi4_data,
 
 	return;
 }
-
+#ifdef CONFIG_REGISTER_FB
 #ifdef CONFIG_FB
-static void synaptics_rmi4_fb_notify_resume_work(struct work_struct *work)
-{
-	struct synaptics_rmi4_data *rmi4_data =
-		container_of(work, struct synaptics_rmi4_data, fb_notify_work);
-	synaptics_rmi4_resume(&(rmi4_data->input_dev->dev));
-	rmi4_data->fb_ready = true;
-}
-
 static int synaptics_rmi4_fb_notifier_cb(struct notifier_block *self,
 		unsigned long event, void *data)
 {
@@ -4523,39 +5498,17 @@ static int synaptics_rmi4_fb_notifier_cb(struct notifier_block *self,
 	struct synaptics_rmi4_data *rmi4_data =
 			container_of(self, struct synaptics_rmi4_data,
 			fb_notifier);
+	pr_debug("%s is called\n",__func__);
 
 	if (evdata && evdata->data && rmi4_data) {
-		if (rmi4_data->hw_if->board_data->resume_in_workqueue) {
-			if (event == FB_EARLY_EVENT_BLANK) {
-				synaptics_secure_touch_stop(rmi4_data, false);
-			} else if (event == FB_EVENT_BLANK) {
-				transition = evdata->data;
-				if (*transition == FB_BLANK_POWERDOWN ||
-					*transition == FB_BLANK_VSYNC_SUSPEND) {
-					flush_work(
-						&(rmi4_data->fb_notify_work));
-					synaptics_rmi4_suspend(
-						&rmi4_data->pdev->dev);
-					rmi4_data->fb_ready = false;
-				} else if (*transition == FB_BLANK_UNBLANK) {
-					schedule_work(
-						&(rmi4_data->fb_notify_work));
-				}
-			}
-		} else {
-			if (event == FB_EARLY_EVENT_BLANK) {
-				synaptics_secure_touch_stop(rmi4_data, false);
-			} else if (event == FB_EVENT_BLANK) {
-				transition = evdata->data;
-				if (*transition == FB_BLANK_POWERDOWN) {
-					synaptics_rmi4_suspend(
-						&rmi4_data->pdev->dev);
-					rmi4_data->fb_ready = false;
-				} else if (*transition == FB_BLANK_UNBLANK) {
-					synaptics_rmi4_resume(
-						&rmi4_data->pdev->dev);
-					rmi4_data->fb_ready = true;
-				}
+		if (event == FB_EVENT_BLANK) {
+			transition = evdata->data;
+			if (*transition == FB_BLANK_POWERDOWN) {
+				synaptics_rmi4_suspend(&rmi4_data->pdev->dev);
+				rmi4_data->fb_ready = false;
+			} else if (*transition == FB_BLANK_UNBLANK) {
+				synaptics_rmi4_resume(&rmi4_data->pdev->dev);
+				rmi4_data->fb_ready = true;
 			}
 		}
 	}
@@ -4563,7 +5516,7 @@ static int synaptics_rmi4_fb_notifier_cb(struct notifier_block *self,
 	return 0;
 }
 #endif
-
+#endif
 #ifdef USE_EARLYSUSPEND
 static void synaptics_rmi4_early_suspend(struct early_suspend *h)
 {
@@ -4571,17 +5524,10 @@ static void synaptics_rmi4_early_suspend(struct early_suspend *h)
 	struct synaptics_rmi4_data *rmi4_data =
 			container_of(h, struct synaptics_rmi4_data,
 			early_suspend);
+	pr_debug("%s is called\n",__func__);
 
 	if (rmi4_data->stay_awake)
 		return;
-
-	/*
-	 * During early suspend/late resume, the driver doesn't access xPU/SMMU
-	 * protected HW resources. So, there is no compelling need to block,
-	 * but notifying the userspace that a power event has occurred is
-	 * enough. Hence 'blocking' variable can be set to false.
-	 */
-	synaptics_secure_touch_stop(rmi4_data, false);
 
 	if (rmi4_data->enable_wakeup_gesture) {
 		synaptics_rmi4_wakeup_gesture(rmi4_data, true);
@@ -4616,11 +5562,10 @@ static void synaptics_rmi4_late_resume(struct early_suspend *h)
 	struct synaptics_rmi4_data *rmi4_data =
 			container_of(h, struct synaptics_rmi4_data,
 			early_suspend);
+	pr_debug("%s is called\n",__func__);
 
 	if (rmi4_data->stay_awake)
 		return;
-
-	synaptics_secure_touch_stop(rmi4_data, false);
 
 	if (rmi4_data->enable_wakeup_gesture) {
 		synaptics_rmi4_wakeup_gesture(rmi4_data, false);
@@ -4660,34 +5605,368 @@ exit:
 }
 #endif
 
+int synaptics_rmi4_display_suspend(struct synaptics_rmi4_data *rmi4_data, int order)
+{
+	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
+	const struct synaptics_dsx_board_data *bdata;
+	int err = 0;
+#ifdef CONFIG_TOUCH_ESD_RECOVERY
+	struct kc_ts_data *ts = &rmi4_data->ts;
+#endif /* CONFIG_TOUCH_ESD_RECOVERY */
+#ifdef DO_STARTUP_FW_UPDATE
+	unsigned long rc;
+#endif
+
+	pr_debug("%s is called\n",__func__);
+	if(!rmi4_data){
+		pr_err("%s: ERROR: rmi4_data is NULL\n",__func__);
+		return -ENODEV;
+	}
+	bdata = rmi4_data->hw_if->board_data;
+	mutex_lock(&(rmi4_data->rmi4_status_read_mutex));
+
+#ifdef DO_STARTUP_FW_UPDATE
+	if (!rmi4_data->suspend_enabled) {
+		rc = wait_for_completion_interruptible_timeout(&rmi4_data->fw_update_done, 60 * HZ);
+		if (rc < 0) {
+			pr_err("%s: wait timeout failed. rc = %ld\n",
+					__func__, rc);
+		} else if (!rc) {
+			pr_err("%s: wait timeout.\n",
+					__func__);
+		}
+	}
+	if (order == 0)
+		flush_delayed_work(&rmi4_data->rb_work);
+#endif
+	if(rmi4_data->state_flg){
+		pr_err("%s: wait completion_interruptibletimeout SET\n",
+			__func__);
+		rc = wait_for_completion_interruptible_timeout(&rmi4_data->factory_lock_done, 60 * HZ);
+		if (rc < 0) {
+			pr_err("%s: factory_lock_done wait timeout failed. rc = %ld\n",
+					__func__, rc);
+		} else if (!rc) {
+			pr_err("%s:factory_lock_done wait timeout.\n",
+					__func__);
+		}
+		rmi4_data->state_flg = false;
+	}
+
+	if (rmi4_data->stay_awake){
+		pr_err("%s check Line %d",__func__,__LINE__);
+		goto exit;
+	}
+
+	if (rmi4_data->enable_wakeup_gesture) {
+		pr_err("%s check Line %d",__func__,__LINE__);
+		synaptics_rmi4_wakeup_gesture(rmi4_data, true);
+		goto exit;
+	}
+
+	switch(order){
+	case 0:
+		pr_debug("%s: Case 0",__func__);
+
+		if (rmi4_data->suspend)
+			break;
+
+#ifdef CONFIG_TOUCH_ESD_RECOVERY
+		if (ts->wq) {
+			cancel_delayed_work_sync(&ts->esdwork);
+			flush_workqueue(ts->wq);
+		}
+#endif /* CONFIG_TOUCH_ESD_RECOVERY */
+#ifdef CONFIG_TOUCH_ESD_RECOVERY_POR
+		cancel_work_sync(&rmi4_data->hw_reset_work);
+		rmi4_data->running_hw_reset = false;
+#endif /* CONFIG_TOUCH_ESD_RECOVERY_POR */
+
+		err = synaptics_rmi4_irq_enable(rmi4_data, false, false);
+		if(err < 0){
+			pr_err("%s: irq enable Error\n",__func__);
+			break;
+		}
+		synaptics_rmi4_sleep_enable(rmi4_data, true);
+		synaptics_rmi4_free_fingers(rmi4_data);
+		rmi4_data->suspend = true;
+		break;
+	case 1:
+		pr_debug("%s: Case 1",__func__);
+
+		mutex_lock(&(rmi4_data->ts.lock));
+
+		mutex_lock(&exp_data.mutex);
+		if (!list_empty(&exp_data.list)) {
+			list_for_each_entry(exp_fhandler, &exp_data.list, link)
+				if (exp_fhandler->exp_fn->suspend != NULL)
+					exp_fhandler->exp_fn->suspend(rmi4_data);
+		}
+		mutex_unlock(&exp_data.mutex);
+
+		err = synaptics_rmi4_gpio_setup(bdata->reset_gpio, false, 0, 0);
+		err |= synaptics_rmi4_gpio_setup(bdata->irq_gpio, false, 0, 0);
+		if(err){
+			pr_err("%s: GPIO Error\n",__func__);
+			mutex_unlock(&(rmi4_data->ts.lock));
+			break;
+		}
+#ifdef CONFIG_USE_GPIOMUX
+		msm_gpiomux_install(synaptics_rmi4_sus_config, ARRAY_SIZE(synaptics_rmi4_sus_config));
+#else
+	    synaptics_rmi4_pinctrl_select(rmi4_data, false);
+	    synaptics_rmi4_i2c_pinctrl_select(rmi4_data, 2);
+#endif /* CONFIG_USE_GPIOMUX */
+
+		mutex_unlock(&(rmi4_data->ts.lock));
+		break;
+
+	case 2:
+		pr_debug("%s: Case 2",__func__);
+		if (rmi4_data->pwr_reg)
+			err = regulator_disable(rmi4_data->pwr_reg);
+		if(err) {
+			pr_err("%s: Regulator disable Error\n",__func__);
+			break;
+		}
+		if (!rmi4_data->suspend_enabled) {
+			complete(&rmi4_data->first_suspend_done);
+			rmi4_data->suspend_enabled = true;
+		}
+		break;
+
+	default:
+		pr_err("%s: Case default",__func__);
+		break;
+	}
+
+exit:
+	mutex_unlock(&(rmi4_data->rmi4_status_read_mutex));
+	pr_debug("%s is completed.(%d)",__func__, err);
+	return err;
+}
+EXPORT_SYMBOL(synaptics_rmi4_display_suspend);
+
+#ifndef CONFIG_BOOT_SPLASH
+static bool is_1st=true;
+#endif
+int synaptics_rmi4_display_resume(struct synaptics_rmi4_data *rmi4_data, int order)
+{
+	const struct synaptics_dsx_board_data *bdata;
+	int err = 0;
+#ifdef CONFIG_TOUCH_ESD_RECOVERY
+	struct kc_ts_data *ts = &rmi4_data->ts;
+#endif /* CONFIG_TOUCH_ESD_RECOVERY */
+
+	pr_debug("%s is called\n",__func__);
+	if(!rmi4_data){
+		pr_err("%s: ERROR: rmi4_data is NULL\n",__func__);
+		return -ENODEV;
+	}
+	bdata = rmi4_data->hw_if->board_data;
+
+	if (rmi4_data->stay_awake){
+		pr_err("%s check Line %d",__func__,__LINE__);
+		goto exit;
+	}
+
+	if (rmi4_data->enable_wakeup_gesture) {
+		pr_err("%s check Line %d",__func__,__LINE__);
+		synaptics_rmi4_wakeup_gesture(rmi4_data, false);
+		goto exit;
+	}
+
+#ifdef CONFIG_BOOT_SPLASH
+	mutex_lock(&(rmi4_data->ts.lock));
+#endif
+	switch(order){
+	case 1:
+		pr_debug("%s: Case 1",__func__);
+		if (rmi4_data->pwr_reg)
+			err = regulator_enable(rmi4_data->pwr_reg);
+		if(err)
+			pr_err("%s: Regulator enable Error\n",__func__);
+#ifdef CONFIG_BOOT_SPLASH
+		mutex_unlock(&(rmi4_data->ts.lock));
+#endif
+		break;
+
+	case 2:
+		pr_debug("%s: Case 2",__func__);
+		if (!rmi4_data->suspend){
+#ifdef CONFIG_BOOT_SPLASH
+			mutex_unlock(&(rmi4_data->ts.lock));
+#endif
+			break;
+		}
+#ifndef CONFIG_BOOT_SPLASH
+		if (is_1st) {
+			pr_err("%s: 1st",__func__);
+			synaptics_rmi4_probe_exec(rmi4_data);
+			is_1st = false;
+			rmi4_data->suspend = false;
+			mutex_unlock(&(rmi4_data->ts.lock));
+		}else {
+#endif
+#ifdef CONFIG_USE_GPIOMUX
+			msm_gpiomux_install(synaptics_rmi4_act_config, ARRAY_SIZE(synaptics_rmi4_act_config));
+#else
+		    synaptics_rmi4_i2c_pinctrl_select(rmi4_data, 1);
+		    synaptics_rmi4_pinctrl_select(rmi4_data, true);
+#endif /* CONFIG_USE_GPIOMUX */
+			err = gpio_request(bdata->irq_gpio, "synaptics_dsx_gpio");
+			if (err) {
+				pr_err("%s: Failed to request gpio %d (code: %d)",
+						__func__, bdata->irq_gpio, err);
+				goto unlock_mutex;
+			}
+			err = synaptics_rmi4_gpio_setup(bdata->reset_gpio, true, 1, !bdata->reset_on_state);
+			if(err){
+				pr_err("%s: GPIO reset Error\n",__func__);
+				goto free_irq_gpio;
+			}
+
+			msleep(HW_RESET_DELAY_MS);
+			rmi4_data->current_page = MASK_8BIT;
+			if (rmi4_data->hw_if->ui_hw_init)
+				err = rmi4_data->hw_if->ui_hw_init(rmi4_data);
+			if(err){
+				pr_err("%s: ui hw init Error\n",__func__);
+				goto free_reset_gpio;
+			}
+
+#ifdef CONFIG_BOOT_SPLASH
+			mutex_lock(&(rmi4_data->rmi4_status_read_mutex));
+			if(likely(rmi4_data->status_read_workqueue))
+				queue_work(rmi4_data->status_read_workqueue, &rmi4_data->status_read_work);
+#else
+			synaptics_rmi4_sleep_enable(rmi4_data, false);
+			err = synaptics_rmi4_irq_enable(rmi4_data, true, false);
+			rmi4_data->suspend = false;
+#endif /* CONFIG_BOOT_SPLASH */
+
+#ifndef CONFIG_BOOT_SPLASH
+		}
+#endif
+		break;
+
+	default:
+#ifdef CONFIG_BOOT_SPLASH
+		mutex_unlock(&(rmi4_data->ts.lock));
+#endif
+		pr_err("%s: Case default",__func__);
+		break;
+	}
+
+exit:
+	pr_debug("%s is Ended",__func__);
+	return err;
+
+free_reset_gpio:
+	synaptics_rmi4_gpio_setup(bdata->reset_gpio, false, 0, 0);
+free_irq_gpio:
+	synaptics_rmi4_gpio_setup(bdata->irq_gpio, false, 0, 0);
+unlock_mutex:
+#ifdef CONFIG_BOOT_SPLASH
+	mutex_unlock(&(rmi4_data->ts.lock));
+#endif
+	pr_debug("%s is completed.(%d)",__func__, err);
+	return err;
+}
+EXPORT_SYMBOL(synaptics_rmi4_display_resume);
+
+#ifdef CONFIG_BOOT_SPLASH
+static void synaptics_rmi4_status_read_work(struct work_struct *work)
+{
+	const struct synaptics_dsx_board_data *bdata;
+	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
+	struct synaptics_rmi4_data *rmi4_data =
+			container_of(work, struct synaptics_rmi4_data,
+			status_read_work);
+	int err = 0;
+	bool was_in_bl_mode = false;
+#ifdef CONFIG_TOUCH_ESD_RECOVERY
+	struct kc_ts_data *ts = &rmi4_data->ts;
+#endif /* CONFIG_TOUCH_ESD_RECOVERY */
+
+	pr_debug("%s is called\n",__func__);
+	if(!rmi4_data){
+		pr_err("%s: ERROR: rmi4_data is NULL\n",__func__);
+		return;
+	}
+	bdata = rmi4_data->hw_if->board_data;
+
+	err = synaptics_rmi4_check_status(rmi4_data,
+			&was_in_bl_mode);
+	if (err < 0) {
+		synaptics_rmi4_hw_reset(rmi4_data);
+		err = synaptics_rmi4_check_status(rmi4_data,
+				&was_in_bl_mode);
+		if (err < 0) {
+			pr_err("%s: Failed to check status. err = %d\n",
+				__func__, err);
+			goto free_reset_gpio;
+		}
+	}
+
+	if (was_in_bl_mode) {
+		pr_err("%s: Failed to check status. in bl_mode\n",
+			__func__);
+		goto free_reset_gpio;
+	}
+	synaptics_rmi4_sleep_enable(rmi4_data, false);
+	err = synaptics_rmi4_irq_enable(rmi4_data, true, false);
+	if(err < 0){
+		pr_err("%s: irq enable Error\n",__func__);
+		goto free_reset_gpio;
+	}
+
+	mutex_lock(&exp_data.mutex);
+	if (!list_empty(&exp_data.list)) {
+		list_for_each_entry(exp_fhandler, &exp_data.list, link)
+			if (exp_fhandler->exp_fn->resume != NULL)
+				exp_fhandler->exp_fn->resume(rmi4_data);
+	}
+	mutex_unlock(&exp_data.mutex);
+	rmi4_data->suspend = false;
+
+#ifdef CONFIG_TOUCH_ESD_RECOVERY
+	if (ts->wq) {
+		queue_delayed_work(ts->wq, &ts->esdwork,
+				   msecs_to_jiffies(ESD_POLLING_TIME));
+	}
+#endif /* CONFIG_TOUCH_ESD_RECOVERY */
+
+	mutex_unlock(&(rmi4_data->rmi4_status_read_mutex));
+	mutex_unlock(&(rmi4_data->ts.lock));
+	pr_debug("%s is Ended",__func__);
+	return ;
+
+free_reset_gpio:
+	synaptics_rmi4_gpio_setup(bdata->reset_gpio, false, 0, 0);
+	synaptics_rmi4_gpio_setup(bdata->irq_gpio, false, 0, 0);
+	mutex_unlock(&(rmi4_data->rmi4_status_read_mutex));
+	mutex_unlock(&(rmi4_data->ts.lock));
+	pr_err("%s is Error Ended",__func__);
+	return ;
+}
+#endif /* CONFIG_BOOT_SPLASH */
+
 static int synaptics_rmi4_suspend(struct device *dev)
 {
 	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
-	int retval;
-	int lpm_uA;
+
+	pr_err("%s is called unexpected\n",__func__);
+	return 0;
+
 
 	if (rmi4_data->stay_awake)
 		return 0;
 
-	synaptics_secure_touch_stop(rmi4_data, true);
-
 	if (rmi4_data->enable_wakeup_gesture) {
-		if (!rmi4_data->suspend) {
-			/* Set lpm current for bus regulator */
-			lpm_uA = rmi4_data->hw_if->board_data->bus_lpm_cur_uA;
-			if (lpm_uA) {
-				retval = reg_set_optimum_mode_check(
-						rmi4_data->bus_reg, lpm_uA);
-				if (retval < 0)
-					dev_err(dev,
-					"Bus Regulator set_opt failed rc=%d\n",
-					retval);
-			}
-
-			synaptics_rmi4_wakeup_gesture(rmi4_data, true);
-			enable_irq_wake(rmi4_data->irq);
-		}
+		synaptics_rmi4_wakeup_gesture(rmi4_data, true);
+		enable_irq_wake(rmi4_data->irq);
 		goto exit;
 	}
 
@@ -4697,14 +5976,6 @@ static int synaptics_rmi4_suspend(struct device *dev)
 		synaptics_rmi4_free_fingers(rmi4_data);
 	}
 
-	if (rmi4_data->ts_pinctrl) {
-		retval = pinctrl_select_state(rmi4_data->ts_pinctrl,
-		rmi4_data->pinctrl_state_suspend);
-		if (retval < 0) {
-			dev_err(dev, "Cannot get idle pinctrl state\n");
-			goto err_pinctrl;
-		}
-	}
 exit:
 	mutex_lock(&exp_data.mutex);
 	if (!list_empty(&exp_data.list)) {
@@ -4714,19 +5985,9 @@ exit:
 	}
 	mutex_unlock(&exp_data.mutex);
 
-	if (!rmi4_data->suspend && !rmi4_data->enable_wakeup_gesture &&
-			!rmi4_data->hw_if->board_data->dont_disable_regs)
-		synaptics_rmi4_enable_reg(rmi4_data, false);
-
 	rmi4_data->suspend = true;
 
 	return 0;
-
-err_pinctrl:
-	synaptics_rmi4_sleep_enable(rmi4_data, false);
-	synaptics_rmi4_irq_enable(rmi4_data, true, false);
-	return retval;
-
 }
 
 static int synaptics_rmi4_resume(struct device *dev)
@@ -4737,55 +5998,30 @@ static int synaptics_rmi4_resume(struct device *dev)
 	struct synaptics_rmi4_exp_fhandler *exp_fhandler;
 	struct synaptics_rmi4_data *rmi4_data = dev_get_drvdata(dev);
 
+	pr_err("%s is called unexpected\n",__func__);
+	return 0;
+
 	if (rmi4_data->stay_awake)
 		return 0;
 
-	synaptics_secure_touch_stop(rmi4_data, true);
-
 	if (rmi4_data->enable_wakeup_gesture) {
-		if (rmi4_data->suspend) {
-			/* Set active current for the bus regulator */
-			if (rmi4_data->hw_if->board_data->bus_lpm_cur_uA) {
-				retval = reg_set_optimum_mode_check(
-						rmi4_data->bus_reg,
-						I2C_ACTIVE_LOAD_UA);
-				if (retval < 0)
-					dev_err(dev,
-					"Pwr regulator set_opt failed rc=%d\n",
-					retval);
-			}
-
-
-			synaptics_rmi4_wakeup_gesture(rmi4_data, false);
-			disable_irq_wake(rmi4_data->irq);
-		}
+		synaptics_rmi4_wakeup_gesture(rmi4_data, false);
+		disable_irq_wake(rmi4_data->irq);
 		goto exit;
 	}
 
 	rmi4_data->current_page = MASK_8BIT;
 
-	if (rmi4_data->suspend &&
-			!rmi4_data->hw_if->board_data->dont_disable_regs)
-		synaptics_rmi4_enable_reg(rmi4_data, true);
-
 	synaptics_rmi4_sleep_enable(rmi4_data, false);
 	synaptics_rmi4_irq_enable(rmi4_data, true, false);
-	if (rmi4_data->ts_pinctrl) {
-		retval = pinctrl_select_state(rmi4_data->ts_pinctrl,
-		rmi4_data->pinctrl_state_active);
-		if (retval < 0)
-			dev_err(dev, "Cannot get default pinctrl state\n");
-	}
 
 exit:
- #ifdef FB_READY_RESET
-	if (rmi4_data->hw_if->board_data->i2c_addr != SDW2500_I2C_ADDR) {
-		retval = synaptics_rmi4_reset_device(rmi4_data, false);
-		if (retval < 0) {
-			dev_err(rmi4_data->pdev->dev.parent,
-					"%s: Failed to issue reset command\n",
-					__func__);
-		}
+#ifdef FB_READY_RESET
+	retval = synaptics_rmi4_reset_device(rmi4_data, false);
+	if (retval < 0) {
+		dev_err(rmi4_data->pdev->dev.parent,
+				"%s: Failed to issue reset command\n",
+				__func__);
 	}
 #endif
 	mutex_lock(&exp_data.mutex);
@@ -4803,10 +6039,8 @@ exit:
 
 #ifdef CONFIG_PM
 static const struct dev_pm_ops synaptics_rmi4_dev_pm_ops = {
-#ifndef CONFIG_FB
-	.suspend = synaptics_rmi4_suspend,
-	.resume = synaptics_rmi4_resume,
-#endif
+	.suspend = NULL,
+	.resume  = NULL,
 };
 #endif
 
@@ -4825,8 +6059,9 @@ static struct platform_driver synaptics_rmi4_driver = {
 static int __init synaptics_rmi4_init(void)
 {
 	int retval;
+	pr_debug("%s is called\n",__func__);
 
-	retval = synaptics_rmi4_bus_init_v26();
+	retval = synaptics_rmi4_bus_init();
 	if (retval)
 		return retval;
 
@@ -4835,9 +6070,10 @@ static int __init synaptics_rmi4_init(void)
 
 static void __exit synaptics_rmi4_exit(void)
 {
+	pr_debug("%s is called\n",__func__);
 	platform_driver_unregister(&synaptics_rmi4_driver);
 
-	synaptics_rmi4_bus_exit_v26();
+	synaptics_rmi4_bus_exit();
 
 	return;
 }

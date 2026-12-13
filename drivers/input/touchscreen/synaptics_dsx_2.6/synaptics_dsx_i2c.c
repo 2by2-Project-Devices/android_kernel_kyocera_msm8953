@@ -1,11 +1,14 @@
 /*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2016 KYOCERA Corporation
+ */
+/*
  * Synaptics DSX touchscreen driver
  *
  * Copyright (C) 2012-2015 Synaptics Incorporated. All rights reserved.
  *
  * Copyright (C) 2012 Alexandra Chin <alexandra.chin@tw.synaptics.com>
  * Copyright (C) 2012 Scott Lin <scott.lin@tw.synaptics.com>
- * Copyright (C) 2016, 2018 The Linux Foundation.  All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -41,7 +44,7 @@
 #include <linux/types.h>
 #include <linux/of_gpio.h>
 #include <linux/platform_device.h>
-#include <linux/input/synaptics_dsx_v2_6.h>
+#include <linux/input/synaptics_dsx.h>
 #include "synaptics_dsx_core.h"
 
 #define SYN_I2C_RETRY_TIMES 10
@@ -79,15 +82,6 @@ static int parse_dt(struct device *dev, struct synaptics_dsx_board_data *bdata)
 	else
 		bdata->irq_on_state = value;
 
-	bdata->resume_in_workqueue = of_property_read_bool(np,
-			"synaptics,resume-in-workqueue");
-
-	bdata->wakeup_gesture_en = of_property_read_bool(np,
-			"synaptics,wakeup-gestures-en");
-
-	bdata->dont_disable_regs = of_property_read_bool(np,
-			"synaptics,do-not-disable-regulators");
-
 	retval = of_property_read_string(np, "synaptics,pwr-reg-name", &name);
 	if (retval < 0)
 		bdata->pwr_reg_name = NULL;
@@ -117,6 +111,12 @@ static int parse_dt(struct device *dev, struct synaptics_dsx_board_data *bdata)
 		bdata->power_gpio = -1;
 	}
 
+	if (of_property_read_bool(np, "synaptics,is-vmipi18-en-gpio")) {
+		bdata->panel_chk_gpio = of_get_named_gpio_flags(np,
+				"synaptics,vmipi18-en-gpio", 0, NULL);
+	} else {
+		bdata->panel_chk_gpio = -1;
+	}
 	prop = of_find_property(np, "synaptics,power-delay-ms", NULL);
 	if (prop && prop->length) {
 		retval = of_property_read_u32(np, "synaptics,power-delay-ms",
@@ -163,7 +163,7 @@ static int parse_dt(struct device *dev, struct synaptics_dsx_board_data *bdata)
 		retval = of_property_read_u32(np, "synaptics,reset-delay-ms",
 				&value);
 		if (retval < 0) {
-			dev_err(dev, "%s: Unable to read synaptics,reset-delay-ms property\n",
+			dev_err(dev, "%s: Unable to read synaptics,is-reset-delay-ms property\n",
 					__func__);
 			return retval;
 		} else {
@@ -188,10 +188,6 @@ static int parse_dt(struct device *dev, struct synaptics_dsx_board_data *bdata)
 		bdata->max_y_for_2d = -1;
 	}
 
-	retval = of_property_read_u32(np, "synaptics,bus-lpm-cur-uA",
-			&value);
-	bdata->bus_lpm_cur_uA = retval < 0 ? 0 : value;
-
 	prop = of_find_property(np, "synaptics,swap-axes", NULL);
 	bdata->swap_axes = prop > 0 ? true : false;
 
@@ -215,12 +211,6 @@ static int parse_dt(struct device *dev, struct synaptics_dsx_board_data *bdata)
 	} else {
 		bdata->ub_i2c_addr = -1;
 	}
-
-	retval = of_property_read_string(np, "synaptics,fw-name", &name);
-	if (retval < 0)
-		bdata->fw_name = NULL;
-	else
-		bdata->fw_name = name;
 
 	prop = of_find_property(np, "synaptics,cap-button-codes", NULL);
 	if (prop && prop->length) {
@@ -291,6 +281,34 @@ static int synaptics_rmi4_i2c_alloc_buf(struct synaptics_rmi4_data *rmi4_data,
 	return 0;
 }
 
+#ifndef CONFIG_USE_GPIOMUX
+int synaptics_rmi4_i2c_pinctrl_select(struct synaptics_rmi4_data *rmi4_data, int state)
+{
+	struct i2c_client *client = to_i2c_client(rmi4_data->pdev->dev.parent);
+	int err;
+
+	switch(state){
+		case 0:
+			dev_dbg(rmi4_data->pdev->dev.parent, "%s: pinctrl default\n",__func__);
+			err = i2c_pinctrl_set_default(client->adapter);
+			break;
+		case 1:
+			dev_dbg(rmi4_data->pdev->dev.parent, "%s: pinctrl active\n",__func__);
+			err = i2c_pinctrl_set_active(client->adapter);
+			break;
+		case 2:
+			dev_dbg(rmi4_data->pdev->dev.parent, "%s: pinctrl sleep\n",__func__);
+			err = i2c_pinctrl_set_sleep(client->adapter);
+			break;
+		default:
+			dev_err(rmi4_data->pdev->dev.parent, "%s: state is error\n",__func__);
+			break;
+	}
+
+	return err;
+}
+#endif /* CONFIG_USE_GPIOMUX */
+
 static void synaptics_rmi4_i2c_check_addr(struct synaptics_rmi4_data *rmi4_data,
 		struct i2c_client *i2c)
 {
@@ -308,7 +326,7 @@ static void synaptics_rmi4_i2c_check_addr(struct synaptics_rmi4_data *rmi4_data,
 static int synaptics_rmi4_i2c_set_page(struct synaptics_rmi4_data *rmi4_data,
 		unsigned short addr)
 {
-	int retval = 0;
+	int retval;
 	unsigned char retry;
 	unsigned char buf[PAGE_SELECT_LEN];
 	unsigned char page;
@@ -517,73 +535,10 @@ exit:
 	return retval;
 }
 
-#if defined(CONFIG_SECURE_TOUCH_SYNAPTICS_DSX_V26)
-static int synaptics_rmi4_clk_prepare_enable(
-		struct synaptics_rmi4_data *rmi4_data)
-{
-	int ret;
-
-	ret = clk_prepare_enable(rmi4_data->iface_clk);
-	if (ret) {
-		dev_err(rmi4_data->pdev->dev.parent,
-			"error on clk_prepare_enable(iface_clk):%d\n", ret);
-		return ret;
-	}
-
-	ret = clk_prepare_enable(rmi4_data->core_clk);
-	if (ret) {
-		clk_disable_unprepare(rmi4_data->iface_clk);
-		dev_err(rmi4_data->pdev->dev.parent,
-			"error clk_prepare_enable(core_clk):%d\n", ret);
-	}
-	return ret;
-}
-
-static void synaptics_rmi4_clk_disable_unprepare(
-		struct synaptics_rmi4_data *rmi4_data)
-{
-	clk_disable_unprepare(rmi4_data->core_clk);
-	clk_disable_unprepare(rmi4_data->iface_clk);
-}
-
-static int synaptics_rmi4_i2c_get(struct synaptics_rmi4_data *rmi4_data)
-{
-	int retval;
-	struct i2c_client *i2c = to_i2c_client(rmi4_data->pdev->dev.parent);
-
-	mutex_lock(&rmi4_data->rmi4_io_ctrl_mutex);
-	retval = pm_runtime_get_sync(i2c->adapter->dev.parent);
-	if (retval >= 0 && rmi4_data->core_clk != NULL &&
-				rmi4_data->iface_clk != NULL) {
-		retval = synaptics_rmi4_clk_prepare_enable(rmi4_data);
-		if (retval)
-			pm_runtime_put_sync(i2c->adapter->dev.parent);
-	}
-	mutex_unlock(&rmi4_data->rmi4_io_ctrl_mutex);
-
-	return retval;
-}
-
-static void synaptics_rmi4_i2c_put(struct synaptics_rmi4_data *rmi4_data)
-{
-	struct i2c_client *i2c = to_i2c_client(rmi4_data->pdev->dev.parent);
-
-	mutex_lock(&rmi4_data->rmi4_io_ctrl_mutex);
-	if (rmi4_data->core_clk != NULL && rmi4_data->iface_clk != NULL)
-		synaptics_rmi4_clk_disable_unprepare(rmi4_data);
-	pm_runtime_put_sync(i2c->adapter->dev.parent);
-	mutex_unlock(&rmi4_data->rmi4_io_ctrl_mutex);
-}
-#endif
-
 static struct synaptics_dsx_bus_access bus_access = {
 	.type = BUS_I2C,
 	.read = synaptics_rmi4_i2c_read,
 	.write = synaptics_rmi4_i2c_write,
-#if defined(CONFIG_SECURE_TOUCH_SYNAPTICS_DSX_V26)
-	.get = synaptics_rmi4_i2c_get,
-	.put = synaptics_rmi4_i2c_put,
-#endif
 };
 
 static void synaptics_rmi4_i2c_dev_release(struct device *dev)
@@ -708,13 +663,13 @@ static struct i2c_driver synaptics_rmi4_i2c_driver = {
 	.id_table = synaptics_rmi4_id_table,
 };
 
-int synaptics_rmi4_bus_init_v26(void)
+int synaptics_rmi4_bus_init(void)
 {
 	return i2c_add_driver(&synaptics_rmi4_i2c_driver);
 }
-EXPORT_SYMBOL(synaptics_rmi4_bus_init_v26);
+EXPORT_SYMBOL(synaptics_rmi4_bus_init);
 
-void synaptics_rmi4_bus_exit_v26(void)
+void synaptics_rmi4_bus_exit(void)
 {
 	kfree(wr_buf);
 
@@ -722,7 +677,7 @@ void synaptics_rmi4_bus_exit_v26(void)
 
 	return;
 }
-EXPORT_SYMBOL(synaptics_rmi4_bus_exit_v26);
+EXPORT_SYMBOL(synaptics_rmi4_bus_exit);
 
 MODULE_AUTHOR("Synaptics, Inc.");
 MODULE_DESCRIPTION("Synaptics DSX I2C Bus Support Module");
