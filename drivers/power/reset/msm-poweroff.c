@@ -59,12 +59,46 @@ static phys_addr_t tcsr_boot_misc_detect;
 static void scm_disable_sdi(void);
 static bool force_warm_reboot;
 
+/*
+ * A word in the reserved log memory that the vendor kernels clear before a
+ * requested reset, so that the reset is not taken for a crash.
+ */
+#if defined(CONFIG_MACH_KYOCERA_KYT32)
+#define KC_RESET_FLAG_BASE	0xFFF6B000
+#elif defined(CONFIG_MACH_KYOCERA_KYT33)
+#define KC_RESET_FLAG_BASE	0xFFFFFFFC
+#endif
+
+#ifdef KC_RESET_FLAG_BASE
+static void __iomem *kc_reset_flag;
+
+static void kc_reset_flag_init(void)
+{
+	kc_reset_flag = ioremap_nocache(KC_RESET_FLAG_BASE, sizeof(u32));
+	if (!kc_reset_flag)
+		pr_err("unable to map the reset flag\n");
+}
+
+static void kc_reset_flag_clear(void)
+{
+	if (kc_reset_flag)
+		writel_relaxed(0, kc_reset_flag);
+}
+#else
+static inline void kc_reset_flag_init(void) { }
+static inline void kc_reset_flag_clear(void) { }
+#endif
+
 #ifdef CONFIG_QCOM_DLOAD_MODE
 /* Runtime could be only changed value once.
  * There is no API from TZ to re-enable the registers.
  * So the SDI cannot be re-enabled when it already by-passed.
  */
+#ifdef CONFIG_MACH_KYOCERA
+static int download_mode;
+#else
 static int download_mode = 1;
+#endif
 #else
 static const int download_mode;
 #endif
@@ -303,6 +337,19 @@ static void msm_restart_prepare(const char *cmd)
 				(cmd != NULL && cmd[0] != '\0'));
 	}
 
+#if defined(CONFIG_MACH_KYOCERA) && defined(CONFIG_QCOM_DLOAD_MODE)
+	/*
+	 * The bootloader reads the restart reason from IMEM, which survives a
+	 * hard reset. Only keep the memory contents when there is a crash log
+	 * to preserve.
+	 */
+	need_warm_reset = get_dload_mode() || in_panic ||
+			(cmd != NULL && !strcmp(cmd, "edl"));
+
+	if (!in_panic)
+		kc_reset_flag_clear();
+#endif
+
 	if (force_warm_reboot)
 		pr_info("Forcing a warm reset of the system\n");
 
@@ -430,6 +477,7 @@ static void do_msm_poweroff(void)
 	pr_notice("Powering off the SoC\n");
 
 	set_dload_mode(0);
+	kc_reset_flag_clear();
 	scm_disable_sdi();
 	qpnp_pon_system_pwr_off(PON_POWER_OFF_SHUTDOWN);
 
@@ -683,6 +731,8 @@ skip_sysfs_create:
 
 	if (scm_is_call_available(SCM_SVC_PWR, SCM_IO_DEASSERT_PS_HOLD) > 0)
 		scm_deassert_ps_hold_supported = true;
+
+	kc_reset_flag_init();
 
 	set_dload_mode(download_mode);
 	if (!download_mode)
