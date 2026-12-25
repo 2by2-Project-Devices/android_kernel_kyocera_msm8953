@@ -256,6 +256,7 @@
 #define DEFAULT_VEHITYPE             (2)
 #define STATUS_READ_RETRY_NUM  98
 #define STATUS_READ_RETRY_NUM_2  10
+#define STATUS_READ_BUS_ERR_NUM  3
 #define RESET_RETRY_NUM 5
 #define SNS_WORK_QUEUE_NUM   230
 #define MICON_I2C_ENABLE_RETRY_NUM  5
@@ -4605,6 +4606,7 @@ static int32_t sns_initialize_exe( void )
     uint8_t fw_ver[4];
     uint8_t reg;
     int32_t cnt;
+    int32_t cnt_bus_err;
     int32_t cnt_hw_reset = 0;
     bool  status_ok = false;
     int32_t ret = SNS_RC_OK;
@@ -4654,8 +4656,18 @@ static int32_t sns_initialize_exe( void )
         atomic_set(&g_InitializeState,true);
         reg = 0xFF;
         cnt = 0;
+        cnt_bus_err = 0;
         while (1) {
-            sns_device_read(STATUS, &reg, sizeof(reg));
+            /*
+             * A failed read has already been retried for half a second.
+             * Do not hold up the boot when the bus itself is broken.
+             */
+            if (sns_device_read(STATUS, &reg, sizeof(reg)) == 0) {
+                cnt_bus_err = 0;
+            } else if (++cnt_bus_err >= STATUS_READ_BUS_ERR_NUM) {
+                SENSOR_ERR_LOG("STATUS read bus error");
+                return SNS_RC_ERR_TIMEOUT;
+            }
             if (reg == 0x00) {
                 status_ok = true;
                 break;
