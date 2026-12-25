@@ -38,6 +38,9 @@ extern void xiaomi_sdm439_ft8006s_lcd_call_tp_reset(int i);
 extern void xiaomi_sdm439_ilitek_call_resume_work(void);
 #endif
 #endif
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+#include "mdss_kyt33_bl.h"
+#endif
 
 #define DT_CMD_HDR 6
 #define DEFAULT_MDP_TRANSFER_TIME 14000
@@ -108,6 +111,11 @@ static void mdss_dsi_panel_bklt_pwm(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 		ctrl->pwm_enabled = 0;
 		return;
 	}
+
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+	/* The panel dims the backlight itself, see mdss_dsi_panel_bl_ctrl() */
+	level = ctrl->bklt_max;
+#endif
 
 	duty = level * ctrl->pwm_period;
 	duty /= ctrl->bklt_max;
@@ -232,7 +240,11 @@ static void mdss_dsi_panel_cmds_send(struct mdss_dsi_ctrl_pdata *ctrl,
 	mdss_dsi_cmdlist_put(ctrl, &cmdreq);
 }
 
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+static char led_pwm1[2] = {0xB8, 0x0};	/* DTYPE_DCS_WRITE1 */
+#else
 static char led_pwm1[2] = {0x51, 0x0};	/* DTYPE_DCS_WRITE1 */
+#endif
 static struct dsi_cmd_desc backlight_cmd = {
 	{DTYPE_DCS_WRITE1, 1, 0, 0, 1, sizeof(led_pwm1)},
 	led_pwm1
@@ -259,7 +271,11 @@ static void mdss_dsi_panel_bklt_dcs(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 
 	pr_debug("%s: level=%d\n", __func__, level);
 
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+	led_pwm1[1] = kyt33_dcs_bl_level[min(level, 255)];
+#else
 	led_pwm1[1] = (unsigned char)level;
+#endif
 
 	memset(&cmdreq, 0, sizeof(cmdreq));
 	cmdreq.cmds = &backlight_cmd;
@@ -717,7 +733,8 @@ int mdss_dsi_panel_reset(struct mdss_panel_data *pdata, int enable)
 			gpio_set_value((ctrl_pdata->disp_en_gpio), 0);
 			gpio_free(ctrl_pdata->disp_en_gpio);
 		}
-		if (gpio_is_valid(ctrl_pdata->rst_gpio)) {
+		if (gpio_is_valid(ctrl_pdata->rst_gpio) &&
+		    !IS_ENABLED(CONFIG_MACH_KYOCERA_KYT33)) {
 #if IS_ENABLED(CONFIG_MACH_FAMILY_XIAOMI_OLIVE)
 			if (xiaomi_sdm439_mach_get_family() == XIAOMI_SDM439_MACH_FAMILY_OLIVE)
 				gpio_set_value((ctrl_pdata->rst_gpio), 1);
@@ -1093,6 +1110,31 @@ extern int xiaomi_sdm439_lm3697_set_brightness(int brightness);
 extern int xiaomi_sdm439_ktd3137_brightness_set(int brightness);
 #endif
 
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+/*
+ * The PWM output and the enable GPIO only switch the backlight driver on and
+ * off. The panel sets the brightness, and has to do so while the backlight
+ * driver is stable.
+ */
+static void mdss_dsi_kyt33_bl_ctrl(struct mdss_dsi_ctrl_pdata *ctrl, int level)
+{
+	bool was_on = ctrl->pwm_enabled;
+
+	if (level && !was_on) {
+		mdss_dsi_bl_gpio_ctrl(&ctrl->panel_data, level);
+		mdss_dsi_panel_bklt_pwm(ctrl, level);
+		mdss_dsi_panel_bklt_dcs(ctrl, level);
+		usleep_range(20000, 20100);
+	} else {
+		mdss_dsi_panel_bklt_dcs(ctrl, level);
+		if (!level && was_on)
+			usleep_range(20000, 20100);
+		mdss_dsi_panel_bklt_pwm(ctrl, level);
+		mdss_dsi_bl_gpio_ctrl(&ctrl->panel_data, level);
+	}
+}
+#endif
+
 static void mdss_dsi_panel_bl_ctrl(struct mdss_panel_data *pdata,
 							u32 bl_level)
 {
@@ -1131,7 +1173,9 @@ static void mdss_dsi_panel_bl_ctrl(struct mdss_panel_data *pdata,
 		bl_level = pdata->panel_info.bl_min;
 
 	/* enable the backlight gpio if present */
-	mdss_dsi_bl_gpio_ctrl(pdata, bl_level);
+	/* KYT33 orders it with the PWM output, see mdss_dsi_kyt33_bl_ctrl() */
+	if (!IS_ENABLED(CONFIG_MACH_KYOCERA_KYT33))
+		mdss_dsi_bl_gpio_ctrl(pdata, bl_level);
 
 	switch (ctrl_pdata->bklt_ctrl) {
 	case BL_WLED:
@@ -1143,7 +1187,11 @@ static void mdss_dsi_panel_bl_ctrl(struct mdss_panel_data *pdata,
 		led_trigger_event(bl_led_trigger, bl_level);
 		break;
 	case BL_PWM:
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+		mdss_dsi_kyt33_bl_ctrl(ctrl_pdata, bl_level);
+#else
 		mdss_dsi_panel_bklt_pwm(ctrl_pdata, bl_level);
+#endif
 		break;
 	case BL_DCS_CMD:
 		if (!mdss_dsi_sync_wait_enable(ctrl_pdata)) {

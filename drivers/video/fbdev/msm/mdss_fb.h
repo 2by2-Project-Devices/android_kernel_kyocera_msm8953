@@ -279,6 +279,10 @@ struct msm_fb_data_type {
 	u32 idle_state;
 	struct msm_fb_fps_info fps_info;
 	struct delayed_work idle_notify_work;
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+	bool kyt33_delay_bl;
+	struct delayed_work kyt33_bl_work;
+#endif
 
 	bool atomic_commit_pending;
 

@@ -629,6 +629,11 @@ struct mdss_dsi_ctrl_pdata {
 	struct dsi_panel_cmds xiaomi_sdm439_CE_off_cmds;
 	struct dsi_panel_cmds xiaomi_sdm439_default_gamma_cmds;
 #endif
+#ifdef CONFIG_MACH_KYOCERA
+	int kc_panel_gpio;
+	bool kc_panel_gpio_on;
+	struct delayed_work kc_backlight_work;
+#endif
 };
 
 struct dsi_status_data {
