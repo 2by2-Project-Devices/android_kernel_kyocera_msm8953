@@ -37,7 +37,11 @@
 #include <linux/input/sweep2wake.h>
 #endif
 
+#ifdef CONFIG_MACH_KYOCERA
+#define TIMEOUT_MS 1000
+#else
 #define TIMEOUT_MS 300
+#endif
 
 
 #define CMD_STATUS_SUCCESS 0
