@@ -30,7 +30,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/miscdevice.h>
-#include <asm/uaccess.h>
+#include <linux/uaccess.h>
 #include <linux/input.h>
 #include <linux/proc_fs.h>
 #include <linux/version.h>
@@ -39,7 +39,7 @@
 #include <linux/of_gpio.h>
 #include <linux/regulator/consumer.h>
 #include <linux/delay.h>
-#include <linux/power_supply.h>
+#include <linux/thermal.h>
 #include <linux/sort.h>
 
 #ifdef CONFIG_USE_SENSOR_KC_BOARD
@@ -57,17 +57,16 @@
 #include "als_sensor.h"
 #include "ps_sensor.h"
 
-#ifdef CONFIG_OEM_HKADC
-#define TEMPERATURE_AVAILABLE
-#endif
+/* The thermistor next to the camera, in degrees Celsius */
+#define PS_THERMAL_ZONE	"camera-therm-adc"
 
 #define DUMMY_TEMP	1000
 static int camera_temp = DUMMY_TEMP;
 module_param(camera_temp, int, 0644);
 
 #ifdef CONFIG_USE_MICON_SOFT_STRUCTURE
-#define	WAKE_LOCK_TIME_DETECT	(msecs_to_jiffies(200))
-#define	WAKE_LOCK_TIME_NODETECT	(msecs_to_jiffies(1000))
+#define	WAKE_LOCK_TIME_DETECT	(200)	/* ms */
+#define	WAKE_LOCK_TIME_NODETECT	(1000)	/* ms */
 
 static struct i2c_client *client_rpr0521 = NULL;
 static uint32_t rpr0521_initialize = 0;
@@ -150,7 +149,7 @@ typedef struct {
 	struct mutex		ps_calib_lock;
 	uint32_t		errinfo;
     uint16_t		distance_threshold;
-	struct power_supply	*psy;
+	struct thermal_zone_device	*tz;
 } PS_ALS_DATA;
 
 typedef struct {
@@ -703,7 +702,7 @@ static int ps_check_status(PS_ALS_DATA *ps_als)
 static void ps_sensor_report_event_proc(PS_ALS_DATA *ps_als, uint32_t detect)
 {
 #ifdef CONFIG_USE_MICON_SOFT_STRUCTURE
-	long wake_lock_time;
+	unsigned int wake_lock_time;
 	struct ps_sensor_info *info = &ps_als->ps_info;
 	SENSOR_D_LOG("start");
 
@@ -719,7 +718,7 @@ static void ps_sensor_report_event_proc(PS_ALS_DATA *ps_als, uint32_t detect)
 
 	sensor_interrupt(SENSOR_PROX, detect);
 	wake_lock_time = detect ? WAKE_LOCK_TIME_DETECT : WAKE_LOCK_TIME_NODETECT;
-	wake_lock_timeout(&ps_als->ps_info.wake_lock, wake_lock_time);
+	__pm_wakeup_event(&ps_als->ps_info.wake_lock, wake_lock_time);
 #else
 	SENSOR_D_LOG("start");
 	ps_sensor_report_event(&ps_als->ps_info, detect);
@@ -1029,21 +1028,13 @@ static void ps_als_check_error(PS_ALS_DATA *ps_als)
 static int ps_get_temperature(PS_ALS_DATA *ps_als, int *temperature)
 {
 	int	ret = -1;
-#ifdef TEMPERATURE_AVAILABLE
-	union power_supply_propval propval = {20,};
+
 	SENSOR_V_LOG("start");
 
-	if (!ps_als->psy) {
-		ps_als->psy = power_supply_get_by_name("hkadc");
-	}
-	if (ps_als->psy) {
-		ret = power_supply_get_property(ps_als->psy, POWER_SUPPLY_PROP_OEM_CAMERA_THERM, &propval);
-		*temperature = propval.intval;
-	}
-#else
-	SENSOR_V_LOG("start TEMPERATURE_AVAILABLE is not defined.");
-	ret = 0;
-#endif
+	if (IS_ERR_OR_NULL(ps_als->tz))
+		ps_als->tz = thermal_zone_get_zone_by_name(PS_THERMAL_ZONE);
+	if (!IS_ERR_OR_NULL(ps_als->tz))
+		ret = thermal_zone_get_temp(ps_als->tz, temperature);
 	if (camera_temp != DUMMY_TEMP) {
 		*temperature = camera_temp;
 		ret = 0;
@@ -3966,7 +3957,7 @@ static int ps_als_probe(struct i2c_client *client, const struct i2c_device_id *i
 #ifdef CONFIG_USE_MICON_SOFT_STRUCTURE
 	client_rpr0521 = client;
 	rpr0521_initialize = 1;
-	wake_lock_init(&ps_als->ps_info.wake_lock, WAKE_LOCK_SUSPEND, "ps_sensor");
+	wakeup_source_init(&ps_als->ps_info.wake_lock, "ps_sensor");
 #endif	/*CONFIG_USE_MICON_SOFT_STRUCTURE*/
 
 	mutex_unlock(&ps_als->control_lock);

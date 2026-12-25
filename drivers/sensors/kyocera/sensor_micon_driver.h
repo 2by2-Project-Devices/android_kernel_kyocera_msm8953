@@ -32,7 +32,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/poll.h>
-#include <asm/gpio.h>
+#include <linux/gpio.h>
 //#include <mach/irqs.h>
 #include <linux/irq.h>
 //#include <mach/gpio.h>
