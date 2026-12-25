@@ -1,0 +1,12 @@
+KYOCERA USB connector overheat protection
+
+Required properties:
+- compatible:		"kyocera,usb-therm"
+- overheat-gpios:	GPIO that is active while the connector is too hot
+
+Example:
+
+	usb_therm {
+		compatible = "kyocera,usb-therm";
+		overheat-gpios = <&pm8953_gpios 5 GPIO_ACTIVE_LOW>;
+	};
