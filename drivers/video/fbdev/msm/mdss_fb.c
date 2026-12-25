@@ -323,7 +323,11 @@ static enum led_brightness mdss_fb_get_bl_brightness(
 }
 
 static struct led_classdev backlight_led = {
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+	.name           = "backlightinfo",
+#else
 	.name           = "lcd-backlight",
+#endif
 	.brightness     = MDSS_MAX_BL_BRIGHTNESS / 2,
 	.brightness_set = mdss_fb_set_bl_brightness,
 	.brightness_get = mdss_fb_get_bl_brightness,
@@ -1239,6 +1243,16 @@ static int mdss_fb_init_panel_modes(struct msm_fb_data_type *mfd,
 	return 0;
 }
 
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+static void mdss_fb_kyt33_bl_work(struct work_struct *work)
+{
+	struct msm_fb_data_type *mfd = container_of(to_delayed_work(work),
+			struct msm_fb_data_type, kyt33_bl_work);
+
+	mdss_fb_update_backlight(mfd);
+}
+#endif
+
 static int mdss_fb_probe(struct platform_device *pdev)
 {
 	struct msm_fb_data_type *mfd = NULL;
@@ -1409,6 +1423,9 @@ static int mdss_fb_probe(struct platform_device *pdev)
 			pr_err("failed to register input handler\n");
 
 	INIT_DELAYED_WORK(&mfd->idle_notify_work, __mdss_fb_idle_notify_work);
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+	INIT_DELAYED_WORK(&mfd->kyt33_bl_work, mdss_fb_kyt33_bl_work);
+#endif
 
 	return rc;
 }
@@ -1917,6 +1934,11 @@ static int mdss_fb_blank_blank(struct msm_fb_data_type *mfd,
 		/* Stop Display thread */
 		if (mfd->disp_thread)
 			mdss_fb_stop_disp_thread(mfd);
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+		cancel_delayed_work_sync(&mfd->kyt33_bl_work);
+		mfd->kyt33_delay_bl =
+			mfd->panel_info->type == MIPI_VIDEO_PANEL;
+#endif
 		mutex_lock(&mfd->bl_lock);
 		if (mfd->unset_bl_level != U32_MAX)
 			current_bl = mfd->unset_bl_level;
@@ -3732,6 +3754,30 @@ void mdss_panelinfo_to_fb_var(struct mdss_panel_info *pinfo,
 		var->lower_margin);
 }
 
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+#define KYT33_BL_DELAY_MS	66
+
+/*
+ * The panel still shows garbage when the first frame after unblank has been
+ * committed, so light the backlight a few frames later.
+ */
+static void mdss_fb_commit_backlight(struct msm_fb_data_type *mfd)
+{
+	if (mfd->kyt33_delay_bl) {
+		mfd->kyt33_delay_bl = false;
+		schedule_delayed_work(&mfd->kyt33_bl_work,
+				msecs_to_jiffies(KYT33_BL_DELAY_MS));
+	} else if (!delayed_work_pending(&mfd->kyt33_bl_work)) {
+		mdss_fb_update_backlight(mfd);
+	}
+}
+#else
+static inline void mdss_fb_commit_backlight(struct msm_fb_data_type *mfd)
+{
+	mdss_fb_update_backlight(mfd);
+}
+#endif
+
 /**
  * __mdss_fb_perform_commit() - process a frame to display
  * @mfd:	Framebuffer data structure for display
@@ -3808,7 +3854,7 @@ static int __mdss_fb_perform_commit(struct msm_fb_data_type *mfd)
 
 skip_commit:
 	if (!ret)
-		mdss_fb_update_backlight(mfd);
+		mdss_fb_commit_backlight(mfd);
 
 	if (IS_ERR_VALUE((unsigned long)ret) || !sync_pt_data->flushed) {
 		mdss_fb_release_kickoff(mfd);

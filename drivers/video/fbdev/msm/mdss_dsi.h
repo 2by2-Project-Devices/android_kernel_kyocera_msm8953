@@ -567,6 +567,12 @@ struct mdss_dsi_ctrl_pdata {
 	bool update_phy_timing; /* flag to recalculate PHY timings */
 
 	bool phy_power_off;
+
+#ifdef CONFIG_MACH_KYOCERA
+	int kc_panel_gpio;
+	bool kc_panel_gpio_on;
+	struct delayed_work kc_backlight_work;
+#endif
 };
 
 struct dsi_status_data {
