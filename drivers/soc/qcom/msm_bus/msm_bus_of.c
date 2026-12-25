@@ -49,7 +49,6 @@ static struct msm_bus_scale_pdata *get_pdata(struct platform_device *pdev,
 	struct msm_bus_lat_vectors *usecase_lat = NULL;
 	int i = 0, j, ret, num_usecases = 0, num_paths, len;
 	const uint32_t *vec_arr = NULL;
-	bool mem_err = false;
 
 	if (!pdev) {
 		pr_err("Error: Null Platform device\n");
@@ -58,10 +57,8 @@ static struct msm_bus_scale_pdata *get_pdata(struct platform_device *pdev,
 
 	pdata = devm_kzalloc(&pdev->dev, sizeof(struct msm_bus_scale_pdata),
 		GFP_KERNEL);
-	if (!pdata) {
-		mem_err = true;
+	if (!pdata)
 		goto err;
-	}
 
 	ret = of_property_read_string(of_node, "qcom,msm-bus,name",
 		&pdata->name);
@@ -92,10 +89,8 @@ static struct msm_bus_scale_pdata *get_pdata(struct platform_device *pdev,
 		usecase_lat = devm_kzalloc(&pdev->dev,
 				(sizeof(struct msm_bus_lat_vectors) *
 				pdata->num_usecases), GFP_KERNEL);
-		if (!usecase_lat) {
-			mem_err = true;
+		if (!usecase_lat)
 			goto err;
-		}
 
 		vec_arr = of_get_property(of_node,
 					"qcom,msm-bus,vectors-alc", &len);
@@ -124,10 +119,8 @@ static struct msm_bus_scale_pdata *get_pdata(struct platform_device *pdev,
 
 	usecase = devm_kzalloc(&pdev->dev, (sizeof(struct msm_bus_paths) *
 		pdata->num_usecases), GFP_KERNEL);
-	if (!usecase) {
-		mem_err = true;
+	if (!usecase)
 		goto err;
-	}
 
 	ret = of_property_read_u32(of_node, "qcom,msm-bus,num-paths",
 		&num_paths);
@@ -152,7 +145,6 @@ static struct msm_bus_scale_pdata *get_pdata(struct platform_device *pdev,
 		usecase[i].vectors = devm_kzalloc(&pdev->dev, num_paths *
 			sizeof(struct msm_bus_vectors), GFP_KERNEL);
 		if (!usecase[i].vectors) {
-			mem_err = true;
 			pr_err("Error: Mem alloc failure in vectors\n");
 			goto err;
 		}
@@ -173,14 +165,7 @@ static struct msm_bus_scale_pdata *get_pdata(struct platform_device *pdev,
 	pdata->usecase = usecase;
 	return pdata;
 err:
-	if (mem_err) {
-		for (; i > 0; i--)
-			kfree(usecase[i-1].vectors);
-
-		kfree(usecase);
-		kfree(pdata);
-	}
-
+	/* All of this is devm memory, the device core releases it */
 	return NULL;
 }
 
@@ -263,13 +248,7 @@ EXPORT_SYMBOL(msm_bus_pdata_from_node);
  */
 void msm_bus_cl_clear_pdata(struct msm_bus_scale_pdata *pdata)
 {
-	int i;
-
-	for (i = 0; i < pdata->num_usecases; i++)
-		kfree(pdata->usecase[i].vectors);
-
-	kfree(pdata->usecase);
-	kfree(pdata);
+	/* All of this is devm memory, the device core releases it */
 }
 EXPORT_SYMBOL(msm_bus_cl_clear_pdata);
 
