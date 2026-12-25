@@ -464,10 +464,12 @@ struct i2c_msm_resources {
 	struct pinctrl              *pinctrl;
 	struct pinctrl_state        *gpio_state_active;
 	struct pinctrl_state        *gpio_state_suspend;
+	struct pinctrl_state        *gpio_state_off;
 };
 
 #define I2C_MSM_PINCTRL_ACTIVE       "i2c_active"
 #define I2C_MSM_PINCTRL_SUSPEND      "i2c_sleep"
+#define I2C_MSM_PINCTRL_OFF          "i2c_off"
 
 /*
  * i2c_msm_xfer_buf: current xfer position and preprocessed tags
@@ -662,4 +664,7 @@ static inline const char *i2c_msm_dbg_dma_tag_to_str(const struct
 	return NULL;
 }
 #endif /* I2C_MSM_V2_PROF_DBG */
+
+int i2c_msm_set_bus_power(struct i2c_adapter *adap, bool on);
+
 #endif /* _I2C_MSM_V2_H */

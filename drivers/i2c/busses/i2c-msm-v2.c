@@ -2633,6 +2633,10 @@ static int i2c_msm_rsrcs_gpio_pinctrl_init(struct i2c_msm_ctrl *ctrl)
 	ctrl->rsrcs.gpio_state_suspend =
 		i2c_msm_rsrcs_gpio_get_state(ctrl, I2C_MSM_PINCTRL_SUSPEND);
 
+	/* Optional: only for buses whose clients lose their supply. */
+	ctrl->rsrcs.gpio_state_off =
+		pinctrl_lookup_state(ctrl->rsrcs.pinctrl, I2C_MSM_PINCTRL_OFF);
+
 	return 0;
 }
 
@@ -2663,6 +2667,33 @@ static void i2c_msm_pm_pinctrl_state(struct i2c_msm_ctrl *ctrl,
 			pins_state_name);
 	}
 }
+
+/*
+ * i2c_msm_set_bus_power: park the bus pins while its only client is unpowered
+ *
+ * @on false selects the optional "i2c_off" state, true the active state.
+ * @return zero on success, -ENODEV if the bus has no "i2c_off" state.
+ */
+int i2c_msm_set_bus_power(struct i2c_adapter *adap, bool on)
+{
+	struct i2c_msm_ctrl *ctrl = i2c_get_adapdata(adap);
+	struct pinctrl_state *state;
+	int ret;
+
+	if (IS_ERR_OR_NULL(ctrl->rsrcs.gpio_state_off))
+		return -ENODEV;
+
+	state = on ? ctrl->rsrcs.gpio_state_active : ctrl->rsrcs.gpio_state_off;
+	if (IS_ERR_OR_NULL(state))
+		return -ENODEV;
+
+	mutex_lock(&ctrl->xfer.mtx);
+	ret = pinctrl_select_state(ctrl->rsrcs.pinctrl, state);
+	mutex_unlock(&ctrl->xfer.mtx);
+
+	return ret;
+}
+EXPORT_SYMBOL(i2c_msm_set_bus_power);
 
 /*
  * i2c_msm_rsrcs_clk_init: get clocks and set rate
