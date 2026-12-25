@@ -88,6 +88,9 @@
 #define NUM_DEVICES   2 /* adsprpc-smd, adsprpc-smd-secure */
 #define MINOR_NUM_DEV 0
 #define MINOR_NUM_SECURE_DEV 1
+#ifdef CONFIG_MACH_KYOCERA
+#define FIRST_APP_UID 10000	/* AID_APP_START of Android */
+#endif
 #define NON_SECURE_CHANNEL 0
 #define SECURE_CHANNEL 1
 
@@ -4282,6 +4285,14 @@ static int fastrpc_device_open(struct inode *inode, struct file *filp)
 	fl->apps = me;
 	fl->mode = FASTRPC_MODE_SERIAL;
 	fl->cid = -1;
+#ifdef CONFIG_MACH_KYOCERA
+	/*
+	 * The daemons of these devices are older than the secure node and
+	 * only know this one. Apps can open it as well, keep them out.
+	 */
+	if (from_kuid(&init_user_ns, current_uid()) < FIRST_APP_UID)
+		dev_minor = MINOR_NUM_SECURE_DEV;
+#endif
 	fl->dev_minor = dev_minor;
 	fl->init_mem = NULL;
 	fl->dsp_process_state = PROCESS_CREATE_DEFAULT;
