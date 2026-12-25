@@ -458,6 +458,10 @@
 	qcom,fg-slope-limit-high-temp-dischg = <3>;
 };
 
+&bcl_sensor {
+	compatible = "qcom,msm-bcl-legacy";
+};
+
 &qpnp_smbcharger {
 	qcom,battery-data = <&kyt32_batterydata>;
 	qcom,chg-led-sw-controls;
@@ -697,6 +701,169 @@
 			map0 {
 				trip = <&usb_chg_trip>;
 				cooling-device = <&qpnp_smbcharger 10 10>;
+			};
+		};
+	};
+
+	/*
+	 * Battery current limits. CPU0-3 are the fast cores. The last cooling
+	 * state isolates a core, the one before is the lowest frequency. State 1
+	 * of CPU4-7 is 998.4 MHz.
+	 */
+	ibat-high {
+		trips {
+			ibat_high_trip: ibat-high {
+				temperature = <4200>;
+				hysteresis = <800>;
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU0 (THERMAL_MAX_LIMIT-1)
+						(THERMAL_MAX_LIMIT-1)>;
+			};
+
+			map1 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU1 (THERMAL_MAX_LIMIT-1)
+						(THERMAL_MAX_LIMIT-1)>;
+			};
+
+			map2 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU2 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map3 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU3 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map4 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU4 1 1>;
+			};
+
+			map5 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU5 1 1>;
+			};
+
+			map6 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU6 1 1>;
+			};
+
+			map7 {
+				trip = <&ibat_high_trip>;
+				cooling-device = <&CPU7 1 1>;
+			};
+		};
+	};
+
+	vbat_low {
+		trips {
+			vbat_low_trip: vbat-low {
+				temperature = <3200>;
+				hysteresis = <300>;
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU0 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map1 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU1 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map2 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU2 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map3 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU3 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map4 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU4 1 1>;
+			};
+
+			map5 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU5 1 1>;
+			};
+
+			map6 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU6 1 1>;
+			};
+
+			map7 {
+				trip = <&vbat_low_trip>;
+				cooling-device = <&CPU7 1 1>;
+			};
+		};
+	};
+
+	soc {
+		cooling-maps {
+			map0 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU0 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map1 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU1 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map2 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU2 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map3 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU3 THERMAL_MAX_LIMIT
+						THERMAL_MAX_LIMIT>;
+			};
+
+			map4 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU4 1 1>;
+			};
+
+			map5 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU5 1 1>;
+			};
+
+			map6 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU6 1 1>;
+			};
+
+			map7 {
+				trip = <&low_soc>;
+				cooling-device = <&CPU7 1 1>;
 			};
 		};
 	};
