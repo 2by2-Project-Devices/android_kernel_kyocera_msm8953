@@ -937,8 +937,14 @@ static struct rcg_clk blsp1_qup1_i2c_apps_clk_src = {
 
 static struct clk_freq_tbl ftbl_gcc_blsp1_2_qup1_4_spi_apps_clk[] = {
 	F( 960000,	xo,	10,	1,	2),
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	F( 3840000,	xo,	5,	0,	0),
+#endif
 	F( 4800000,	xo,	4,	0,	0),
 	F( 9600000,	xo,	2,	0,	0),
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	F( 12500000,	gpll0,	16,	1,	4),
+#endif
 	F( 16000000,	gpll0,	10,	1,	5),
 	F( 19200000,	xo,	1,	0,	0),
 	F( 25000000,	gpll0,	16,	1,	2),
@@ -1863,11 +1869,20 @@ static struct rcg_clk sdcc1_ice_core_clk_src = {
 
 static struct clk_freq_tbl ftbl_gcc_sdcc2_apps_clk[] = {
 	F( 144000,	xo,	16,	3,	25),
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	/* The board shifts the SD clock away from its radio bands. */
+	F( 384000,	xo,	5,	1,	10),
+	F( 20000000,	gpll0,	10,	1,	4),
+	F( 24000000,	gpll0,	1,	1,	34),
+	F( 48000000,	gpll0,	1,	2,	34),
+	F( 96000000,	gpll0,	1,	4,	34),
+#else
 	F( 400000,	xo,	12,	1,	4),
 	F( 20000000,	gpll0,	10,	1,	4),
 	F( 25000000,	gpll0,	16,	1,	2),
 	F( 50000000,	gpll0,	16,	0,	0),
 	F( 100000000,	gpll0,	8,	0,	0),
+#endif
 	F( 177770000,	gpll0,	4.5,	0,	0),
 	F( 200000000,	gpll0,	4,	0,	0),
 	F_END

@@ -758,6 +758,9 @@ static struct clk_freq_tbl ftbl_blsp_spi_apps_clk_src[] = {
 	F(  16000000,           gpll0,   10,    1,     5),
 	F(  19200000,              xo,    1,    0,     0),
 	F(  25000000,           gpll0,   16,    1,     2),
+#ifdef CONFIG_MACH_KYOCERA_KYT33
+	F(  48000000,           gpll0,    1,    3,    50),
+#endif
 	F(  50000000,           gpll0,   16,    0,     0),
 	F_END
 };
