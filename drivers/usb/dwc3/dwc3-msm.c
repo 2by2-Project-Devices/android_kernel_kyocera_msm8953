@@ -79,6 +79,11 @@ static int cpu_to_affin;
 module_param(cpu_to_affin, int, S_IRUGO|S_IWUSR);
 MODULE_PARM_DESC(cpu_to_affin, "affin usb irq to this cpu");
 
+/* The ID pin of the Kyocera boards does not reflect an OTG cable. */
+static bool disable_host_mode = IS_ENABLED(CONFIG_MACH_KYOCERA);
+module_param(disable_host_mode, bool, 0644);
+MODULE_PARM_DESC(disable_host_mode, "Whether to ignore a grounded ID pin");
+
 /* Interrupt moderation for normal endpoints */
 static unsigned int dwc3_gadget_imod_val;
 module_param(dwc3_gadget_imod_val, int, 0644);
@@ -3246,7 +3251,7 @@ static int dwc3_msm_id_notifier(struct notifier_block *nb,
 	if (!mdwc->usb_data_enabled)
 		return NOTIFY_DONE;
 
-	id = event ? DWC3_ID_GROUND : DWC3_ID_FLOAT;
+	id = (event && !disable_host_mode) ? DWC3_ID_GROUND : DWC3_ID_FLOAT;
 
 	dev_dbg(mdwc->dev, "host:%ld (id:%d) event received\n", event, id);
 
