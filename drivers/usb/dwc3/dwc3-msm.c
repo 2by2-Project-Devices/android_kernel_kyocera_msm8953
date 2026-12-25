@@ -3691,6 +3691,14 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	u32 val;
 	unsigned long irq_type;
 
+	/*
+	 * A successful probe of the core, which is created below, makes the
+	 * driver core retry all deferred devices, including this one. Do not
+	 * get there before the extcon provider is up, or this never ends.
+	 */
+	if (PTR_ERR(extcon_get_edev_by_phandle(dev, 0)) == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
+
 	mdwc = devm_kzalloc(&pdev->dev, sizeof(*mdwc), GFP_KERNEL);
 	if (!mdwc)
 		return -ENOMEM;
