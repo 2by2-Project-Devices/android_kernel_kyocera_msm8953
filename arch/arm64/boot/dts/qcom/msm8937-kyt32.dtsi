@@ -116,6 +116,11 @@
 		vsensor_18-power-wait-ms = <50>;
 	};
 
+	hkadc {
+		compatible = "kyocera,hkadc";
+		qcom,hkadc-vadc = <&pmi8950_vadc>;
+	};
+
 	qcom,msm-imem@8600000 {
 		/delete-node/ dload_type@1c;
 
