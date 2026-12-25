@@ -35,9 +35,18 @@ static ssize_t camera_therm_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(camera_therm);
 
+/* The core calls this for every power supply, even without properties */
+static int kyocera_hkadc_get_property(struct power_supply *psy,
+				      enum power_supply_property psp,
+				      union power_supply_propval *val)
+{
+	return -EINVAL;
+}
+
 static const struct power_supply_desc kyocera_hkadc_desc = {
 	.name = "hkadc",
 	.type = POWER_SUPPLY_TYPE_UNKNOWN,
+	.get_property = kyocera_hkadc_get_property,
 };
 
 static int kyocera_hkadc_probe(struct platform_device *pdev)
