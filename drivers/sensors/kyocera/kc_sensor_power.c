@@ -31,7 +31,6 @@
 #include <linux/sensor_power.h>
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
-#include <linux/qpnp/pin.h>
 
 #define DRV_NAME "sensor-power-driver"
 
@@ -62,8 +61,8 @@ static uint32_t sensor_power_vsensor_gpio = 0;
 static struct regulator* sensor_power_vsensor_reg = NULL;
 static int sensor_power_vsensor_wait_ms = 0;
 #endif
-static spinlock_t sensor_power_spin_lock;
-static struct mutex sensor_power_mutex_lock;
+static DEFINE_SPINLOCK(sensor_power_spin_lock);
+static DEFINE_MUTEX(sensor_power_mutex_lock);
 static uint32_t sensor_init_status=0;
 #if 0
 static struct regulator *vpro_vreg;
@@ -456,8 +455,6 @@ static int32_t kc_sensor_power_probe(struct platform_device *pdev)
 	}
 #endif
 
-	spin_lock_init(&sensor_power_spin_lock);
-	mutex_init(&sensor_power_mutex_lock);
 	memset((void*)sensor_power_cb_tbl, 0,
 			sizeof(struct sensor_power_callback*)*SENSOR_INDEX_DEVICE_MAX);
 
@@ -493,6 +490,7 @@ static int32_t kc_sensor_power_remove(struct platform_device *pdev)
 
 static const struct of_device_id sensor_power_of_match[] = {
 	{ .compatible = "kc,sensor-power-driver", },
+	{ },
 };
 
 static struct platform_driver sensor_power_driver = {

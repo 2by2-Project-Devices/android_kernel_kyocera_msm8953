@@ -23,7 +23,7 @@
 #define __PS_SENSOR_H_INCLUDED
 
 #include <linux/device.h>
-#include <linux/wakelock.h>
+#include <linux/pm_wakeup.h>
 #ifndef CONFIG_USE_MICON_SOFT_STRUCTURE
 #include "sensor_api.h"
 #endif /*!CONFIG_USE_MICON_SOFT_STRUCTURE*/
@@ -38,7 +38,7 @@ struct ps_sensor_info {
 #ifndef CONFIG_USE_MICON_SOFT_STRUCTURE
 	struct sensor_api_info	sai;
 #endif /*!CONFIG_USE_MICON_SOFT_STRUCTURE*/
-	struct wake_lock	wake_lock;
+	struct wakeup_source	*wake_lock;
 	atomic_t		valid;
 };
 

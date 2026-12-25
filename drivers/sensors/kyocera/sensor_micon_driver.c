@@ -42,6 +42,7 @@
 #include <linux/version.h>
 #include <linux/spi/spi.h>
 #include <linux/iio/buffer.h>
+#include <linux/iio/buffer_impl.h>
 #include <linux/iio/iio.h>
 #include <linux/iio/trigger.h>
 #include <linux/iio/kfifo_buf.h>
@@ -49,7 +50,7 @@
 
 #include <linux/sensor_power.h>
 #include <linux/pinctrl/consumer.h>
-#include <linux/wakelock.h>
+#include <linux/pm_wakeup.h>
 
 #define SENSOR_MICON_DRIVER_NAME    "sensor_micon"
 #define HC_MCU_GET_VERSION           (0x0001u)
@@ -388,7 +389,7 @@ static atomic_t g_pressure_cal_offset;
 static atomic_t g_ShutdownFlg;
 static atomic_t g_InitializeState;
 static struct acceleration g_acc_auto_cal_offset = {0};
-static struct wake_lock g_pedo_wakelock;
+static struct wakeup_source *g_pedo_wakelock;
 static bool g_AppVhFirstReportDone;
 static bool is_shutdown_processing = false;
 
@@ -2011,8 +2012,8 @@ static int32_t sns_mag_gyro_onoff(
     return SNS_RC_OK;
 }
 
-#define PEDOMETER_WAKELOCK_TIME (msecs_to_jiffies(200))
-#define APP_WAKELOCK_TIME (msecs_to_jiffies(500))
+#define PEDOMETER_WAKELOCK_TIME (200) /* ms */
+#define APP_WAKELOCK_TIME (500) /* ms */
 int32_t sns_flush_event_buffer(void)
 {
     int32_t ret = SNS_RC_ERR;
@@ -2027,7 +2028,7 @@ int32_t sns_flush_event_buffer(void)
 
     mutex_lock(&sensor_fifo_mutex);
 
-    wake_lock_timeout(&g_pedo_wakelock, PEDOMETER_WAKELOCK_TIME);
+    __pm_wakeup_event(g_pedo_wakelock, PEDOMETER_WAKELOCK_TIME);
     cmd.cmd.udata16 = HC_DST_GET_EB_PUNCTUATION;
     ret = sns_hostcmd(&cmd, &res, 0, EXE_HOST_NO_RES, READ_FIFO);
     if((SNS_RC_OK != ret) || (0 != res.err.udata16)) {
@@ -4980,7 +4981,7 @@ static void sns_int_app_work_func(struct work_struct *work)
         goto done;
     }
 
-    wake_lock_timeout(&g_pedo_wakelock, APP_WAKELOCK_TIME);
+    __pm_wakeup_event(g_pedo_wakelock, APP_WAKELOCK_TIME);
 
     if(option == WORK_OPT_INT) {
         mutex_lock(&sensor_fifo_mutex);
@@ -5852,7 +5853,9 @@ static void sns_workqueue_init(void)
         if(temp_unlock){
             sensor_com_mutex_unlock();
         }
-        cancel_work_sync(&s_tSnsWork[i].work);
+        /* INIT_WORK runs when an entry is used for the first time */
+        if (s_tSnsWork[i].work.func)
+            cancel_work_sync(&s_tSnsWork[i].work);
         if(temp_unlock){
             sensor_com_mutex_lock();
         }
@@ -6451,7 +6454,8 @@ static void sensor_micon_shutdown( struct spi_device *client )
             destroy_workqueue(sns_wq);
             sns_wq = NULL;
         }
-        wake_lock_destroy(&g_pedo_wakelock);
+        wakeup_source_unregister(g_pedo_wakelock);
+        g_pedo_wakelock = NULL;
 
         atomic_set(&g_ShutdownStatus,true);
 
@@ -6524,7 +6528,7 @@ static int32_t sensor_micon_probe( struct spi_device *client )
     memset(&s_GyroData, 0x00, sizeof(s_GyroData));
     mutex_unlock(&s_tDataMutex);
 
-    wake_lock_init(&g_pedo_wakelock, WAKE_LOCK_SUSPEND, SENSOR_MICON_DRIVER_NAME);
+    g_pedo_wakelock = wakeup_source_register(&client->dev, SENSOR_MICON_DRIVER_NAME);
 
     if(g_nIntIrqNo == -1){
         ret = sns_gpio_init(client);
@@ -7623,7 +7627,6 @@ static int sns_iio_read_raw(struct iio_dev *indio_dev,
 }
 
 static const struct iio_info sh_info = {
-    .driver_module = THIS_MODULE,
     .read_raw = &sns_iio_read_raw,
 };
 

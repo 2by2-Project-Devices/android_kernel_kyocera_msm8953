@@ -1,0 +1,104 @@
+config SENSORS_KYT32
+	bool "KYOCERA KYT32 sensors"
+	depends on MACH_KYOCERA_KYT32
+	depends on SPI_MASTER && I2C=y && INPUT=y && IIO=y && THERMAL=y
+	select IIO_BUFFER
+	select IIO_KFIFO_BUF
+	help
+	  The sensors of the KYOCERA KYT32: an ML630Q790 sensor hub on SPI,
+	  with an accelerometer, a gyroscope and a magnetometer behind it, and
+	  an RPR0521 light and proximity sensor on I2C.
+
+	  The drivers provide the interfaces of the vendor sensor HAL.
+
+if SENSORS_KYT32
+
+# The drivers check these, because the vendor uses them on other models with
+# other sensors. KYT32 needs exactly this set.
+
+config SENSOR_COMMON
+	def_bool y
+
+config SENSOR_POWER
+	def_bool y
+
+config USE_VSENSORVDD
+	def_bool y
+
+config USE_MICON_SOFT_STRUCTURE
+	def_bool y
+
+config SENSOR_MICON_LOGGING
+	def_bool y
+
+config USE_SENSOR_LSM6DS3
+	def_bool y
+
+config INPUT_SENSOR_ACCELEROMETER
+	def_bool y
+
+config INPUT_ML610Q793_ACCELEROMETER_POSITION
+	int
+	default 3
+
+config INPUT_SENSOR_MAGNETOMETER
+	def_bool y
+
+config INPUT_SENSOR_HSCDTD008A_MAG
+	def_bool y
+
+config INPUT_SENSOR_GYROSCOPE
+	def_bool y
+
+config INPUT_SENSOR_ORIENTATION
+	def_bool y
+
+config INPUT_SENSOR_GRAVITY
+	def_bool y
+
+config INPUT_SENSOR_LINEAR_ACCELERATION
+	def_bool y
+
+config INPUT_SENSOR_ROTATION_VECTOR
+	def_bool y
+
+config INPUT_SENSOR_GAME_ROTATION_VECTOR
+	def_bool y
+
+config INPUT_SENSOR_MAG_ROTATION_VECTOR
+	def_bool y
+
+config INPUT_SENSOR_SIGNIFICANT_MOTION
+	def_bool y
+
+config INPUT_SENSOR_UNCAL_MAGNETOMETER
+	def_bool y
+
+config INPUT_SENSOR_UNCAL_GYROSCOPE
+	def_bool y
+
+config INPUT_SENSOR_DEVICE_ORIENTATION
+	def_bool y
+
+config USE_DEVICE_ORIENTATION_1ST_REPORT_DELAY
+	def_bool y
+
+config INPUT_SENSOR_EXT
+	def_bool y
+
+config INPUT_SENSOR_EXT_VH
+	def_bool y
+
+config INPUT_KC_MOTION_SENSOR
+	def_bool y
+
+config INPUT_SENSOR_RPR0521
+	def_bool y
+
+config INPUT_SENSOR_LIGHT
+	def_bool y
+
+config INPUT_SENSOR_PROXIMITY
+	def_bool y
+
+endif
