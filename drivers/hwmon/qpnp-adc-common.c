@@ -657,6 +657,44 @@ static const struct qpnp_vadc_map_pt adcmap_ncp03wf683[] = {
 	{30,	125}
 };
 
+/* Voltage to temperature for the Kyocera thermistors, without pull-up */
+static const struct qpnp_vadc_map_pt adcmap_nonpull_oem[] = {
+	{1759,	-40},
+	{1742,	-35},
+	{1720,	-30},
+	{1691,	-25},
+	{1654,	-20},
+	{1608,	-15},
+	{1551,	-10},
+	{1484,	-5},
+	{1405,	0},
+	{1316,	5},
+	{1218,	10},
+	{1114,	15},
+	{1007,	20},
+	{900,	25},
+	{796,	30},
+	{697,	35},
+	{605,	40},
+	{522,	45},
+	{449,	50},
+	{384,	55},
+	{327,	60},
+	{279,	65},
+	{237,	70},
+	{202,	75},
+	{172,	80},
+	{147,	85},
+	{126,	90},
+	{108,	95},
+	{92,	100},
+	{80,	105},
+	{69,	110},
+	{59,	115},
+	{52,	120},
+	{45,	125}
+};
+
 /* Voltage to temperature */
 static const struct qpnp_vadc_map_pt adcmap_batt_therm[] = {
 	{1770,	-400},
@@ -1860,6 +1898,25 @@ int32_t qpnp_adc_scale_therm_ncp03(struct qpnp_vadc_chip *chip,
 	return 0;
 }
 EXPORT_SYMBOL(qpnp_adc_scale_therm_ncp03);
+
+int32_t oem_adc_scale_therm_nonpull(struct qpnp_vadc_chip *chip,
+		int32_t adc_code,
+		const struct qpnp_adc_properties *adc_properties,
+		const struct qpnp_vadc_chan_properties *chan_properties,
+		struct qpnp_vadc_result *adc_chan_result)
+{
+	int64_t therm_voltage = 0;
+
+	qpnp_adc_scale_with_calib_param(adc_code,
+			adc_properties, chan_properties, &therm_voltage);
+
+	qpnp_adc_map_voltage_temp(adcmap_nonpull_oem,
+		ARRAY_SIZE(adcmap_nonpull_oem),
+		therm_voltage, &adc_chan_result->physical);
+
+	return 0;
+}
+EXPORT_SYMBOL(oem_adc_scale_therm_nonpull);
 
 int32_t qpnp_adc_scale_batt_id(struct qpnp_vadc_chip *chip,
 		int32_t adc_code,

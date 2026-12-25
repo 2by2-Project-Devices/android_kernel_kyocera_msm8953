@@ -236,7 +236,8 @@ static struct qpnp_vadc_scale_fn vadc_scale_fn[] = {
 	[SCALE_SMB1390_DIE_TEMP] = {qpnp_adc_scale_die_temp_1390},
 	[SCALE_BATT_THERM_TEMP_PU30] = {qpnp_adc_batt_therm_pu30},
 	[SCALE_BATT_THERM_TEMP_PU400] = {qpnp_adc_batt_therm_pu400},
-	[SCALE_BATT_THERM_TEMP_QRD_215] = {qpnp_adc_batt_therm_qrd_215}
+	[SCALE_BATT_THERM_TEMP_QRD_215] = {qpnp_adc_batt_therm_qrd_215},
+	[SCALE_THERM_OEM_NONPULL] = {oem_adc_scale_therm_nonpull},
 };
 
 static struct qpnp_vadc_rscale_fn adc_vadc_rscale_fn[] = {
@@ -306,7 +307,7 @@ static int32_t qpnp_vadc_enable(struct qpnp_vadc_chip *vadc, bool state)
 
 	data = QPNP_VADC_EN;
 	if (state) {
-		if (vadc->adc->hkadc_ldo && vadc->adc->hkadc_ldo_ok) {
+		if (vadc->adc->hkadc_ldo || vadc->adc->hkadc_ldo_ok) {
 			rc = qpnp_adc_enable_voltage(vadc->adc);
 			if (rc) {
 				pr_err("failed enabling VADC LDO\n");
@@ -327,7 +328,7 @@ static int32_t qpnp_vadc_enable(struct qpnp_vadc_chip *vadc, bool state)
 			return rc;
 		}
 
-		if (vadc->adc->hkadc_ldo && vadc->adc->hkadc_ldo_ok)
+		if (vadc->adc->hkadc_ldo || vadc->adc->hkadc_ldo_ok)
 			qpnp_adc_disable_voltage(vadc->adc);
 	}
 
@@ -3007,7 +3008,7 @@ static int qpnp_vadc_remove(struct platform_device *pdev)
 	}
 	hwmon_device_unregister(vadc->vadc_hwmon);
 	list_del(&vadc->list);
-	if (vadc->adc->hkadc_ldo && vadc->adc->hkadc_ldo_ok)
+	if (vadc->adc->hkadc_ldo || vadc->adc->hkadc_ldo_ok)
 		qpnp_adc_free_voltage_resource(vadc->adc);
 	dev_set_drvdata(&pdev->dev, NULL);
 
