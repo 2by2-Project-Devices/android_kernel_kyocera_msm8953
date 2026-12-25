@@ -1386,7 +1386,7 @@ static ssize_t acc_reg_rw_store(struct device *dev,
     return count;
 }
 
-void acc_auto_cal_interrupt()
+void acc_auto_cal_interrupt(void)
 {
     SENSOR_N_LOG("start");
     input_report_abs((acc_input_info.dev), ABS_THROTTLE, ABS_THROTTLE_DUMMY_VAL);
