@@ -299,6 +299,11 @@ static ssize_t floated_charger_enable_value_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(floated_charger_enable_value);
 
+/* The ID pin of the Kyocera boards does not reflect an OTG cable. */
+static bool disable_host_mode = IS_ENABLED(CONFIG_MACH_KYOCERA);
+module_param(disable_host_mode, bool, 0644);
+MODULE_PARM_DESC(disable_host_mode, "Whether to ignore a grounded ID pin");
+
 /* by default debugging is enabled */
 static unsigned int enable_dbg_log = 1;
 static ssize_t debug_log_enable_show(struct device *dev,
@@ -4024,7 +4029,7 @@ static int msm_otg_id_notifier(struct notifier_block *nb, unsigned long event,
 	struct usb_phy *phy = container_of(nb, struct usb_phy, id_nb);
 	struct msm_otg *motg = container_of(phy, struct msm_otg, phy);
 
-	if (event)
+	if (event && !disable_host_mode)
 		motg->id_state = USB_ID_GROUND;
 	else
 		motg->id_state = USB_ID_FLOAT;

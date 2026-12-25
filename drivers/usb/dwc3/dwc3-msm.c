@@ -63,6 +63,11 @@ MODULE_PARM_DESC(bc12_compliance, "Disable sending dp pulse for CDP");
 /* AHB2PHY read/write waite value */
 #define ONE_READ_WRITE_WAIT 0x11
 
+/* The ID pin of the Kyocera boards does not reflect an OTG cable. */
+static bool disable_host_mode = IS_ENABLED(CONFIG_MACH_KYOCERA);
+module_param(disable_host_mode, bool, 0644);
+MODULE_PARM_DESC(disable_host_mode, "Whether to ignore a grounded ID pin");
+
 /* XHCI registers */
 #define USB3_HCSPARAMS1		(0x4)
 #define USB3_PORTSC		(0x420)
@@ -3324,7 +3329,7 @@ static int dwc3_msm_id_notifier(struct notifier_block *nb,
 
 	dbg_event(0xFF, "extcon idx", enb->idx);
 
-	id = event ? DWC3_ID_GROUND : DWC3_ID_FLOAT;
+	id = (event && !disable_host_mode) ? DWC3_ID_GROUND : DWC3_ID_FLOAT;
 
 	if (mdwc->id_state == id)
 		return NOTIFY_DONE;
