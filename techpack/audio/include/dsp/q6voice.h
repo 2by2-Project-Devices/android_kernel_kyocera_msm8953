@@ -952,7 +952,11 @@ struct vss_istream_cmd_create_passive_control_session_t {
 #define VSS_IVOLUME_MUTE_OFF		0
 #define VSS_IVOLUME_MUTE_ON		1
 
+#ifdef CONFIG_MACH_KYOCERA
+#define DEFAULT_MUTE_RAMP_DURATION	0
+#else
 #define DEFAULT_MUTE_RAMP_DURATION	500
+#endif
 #define DEFAULT_VOLUME_RAMP_DURATION	20
 #define MAX_RAMP_DURATION		5000
 

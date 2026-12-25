@@ -29,7 +29,11 @@
 #include <ipc/apr_tal.h>
 #include "adsp_err.h"
 
+#ifdef CONFIG_MACH_KYOCERA
+#define TIMEOUT_MS 1000
+#else
 #define TIMEOUT_MS 300
+#endif
 
 
 #define CMD_STATUS_SUCCESS 0
