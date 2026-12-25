@@ -4949,7 +4949,7 @@ static int  _qcrypto_probe(struct platform_device *pdev)
 	rc = msm_bus_scale_client_update_request(pengine->bus_scale_handle, 1);
 	if (rc) {
 		dev_err(&pdev->dev, "failed to set high bandwidth\n");
-		goto exit_kzfree;
+		goto exit_unregister_bus_scale;
 	}
 	handle = qce_open(pdev, &rc);
 	if (handle == NULL) {
@@ -5323,6 +5323,9 @@ exit_qce_close:
 exit_free_pdata:
 	msm_bus_scale_client_update_request(pengine->bus_scale_handle, 0);
 	platform_set_drvdata(pdev, NULL);
+exit_unregister_bus_scale:
+	if (pengine->bus_scale_handle)
+		msm_bus_scale_unregister_client(pengine->bus_scale_handle);
 exit_kzfree:
 	kzfree(pengine);
 	return rc;
