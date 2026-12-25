@@ -173,4 +173,12 @@ config SMB1390_CHARGE_PUMP
 	  SMB1390 is a div2 charge pump capable of delivering 6A charge current
 	  with very high efficiency.
 
+config KYOCERA_USB_THERM
+	bool "KYOCERA USB connector overheat protection"
+	depends on MACH_KYOCERA_KYT33 && QPNP_SMBCHARGER
+	default y
+	help
+	  Say Y here to stop the charger while a comparator reports that the
+	  USB connector is too hot.
+
 endmenu
