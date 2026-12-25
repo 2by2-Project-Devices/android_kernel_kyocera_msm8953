@@ -354,4 +354,26 @@ config ARCH_ZYNQMP
 	help
 	  This enables support for Xilinx ZynqMP Family
 
+config MACH_KYOCERA
+	bool
+	help
+	  Kyocera interfaces shared by the supported boards: factory
+	  settings, battery management and audio extensions.
+
+config MACH_KYOCERA_KYT32
+	bool "Kyocera KYT32 board support"
+	depends on ARCH_MSM8937
+	select MACH_KYOCERA
+	help
+	  Enable the Kyocera KYT32 tablet: MSM8937 with PM8937 and PMI8950.
+
+config MACH_KYOCERA_KYT33
+	bool "Kyocera KYT33 board support"
+	depends on ARCH_MSM8953
+	select MACH_KYOCERA
+	help
+	  Enable the Kyocera KYT33 tablet: MSM8953 with PM8953 and PMI8950.
+	  Its board files come from an ODM BSP and share only the common
+	  Kyocera interfaces with KYT32.
+
 endmenu
