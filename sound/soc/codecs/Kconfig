@@ -1312,4 +1312,10 @@ config SND_SOC_TPA6130A2
 	tristate "Texas Instruments TPA6130A2 headphone amplifier"
 	depends on I2C
 
+config SND_SOC_TFA98XX_V2
+	bool "NXP Semiconductors TFA98XX amplifier, driver version 2.11.2"
+	depends on I2C=y && MACH_KYOCERA_KYT33
+	help
+	  Enables support for the TFA9888 speaker amplifier of the KYOCERA
+	  KYT33. Its container file comes with this version of the driver.
 endmenu
