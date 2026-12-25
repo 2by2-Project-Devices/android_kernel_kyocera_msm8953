@@ -466,6 +466,8 @@
 
 	qcom,float-voltage-mv = <4300>;
 	qcom,float-voltage-comp = <8>;
+	qcom,soft-jeita-fcc-ma = <700>;
+	#cooling-cells = <2>;
 	qcom,fastchg-current-ma = <1950>;
 	/* Battery currents */
 	qcom,thermal-mitigation = <1950 1800 1600 1400 1200 1000 700 550 400
@@ -617,6 +619,87 @@
 &thermal_zones {
 	/delete-node/ pa-therm1-adc;
 	/delete-node/ case-therm-adc;
+
+	/* set point of the vendor thermal configuration */
+	hexa-cpu-max-step {
+		trips {
+			cpu-trip {
+				temperature = <65000>;
+				hysteresis = <10000>;
+			};
+		};
+	};
+
+	/*
+	 * Charge current by skin and connector temperature. The VADC zones
+	 * count in degrees Celsius, not in millidegrees. The cooling states
+	 * are indexes into qcom,thermal-mitigation, 10 stops charging.
+	 */
+	xo-therm-chg {
+		polling-delay-passive = <5000>;
+		polling-delay = <5000>;
+		thermal-sensors = <&pm8937_vadc 0x32>;
+		thermal-governor = "step_wise";
+
+		trips {
+			xo_chg_trip0: xo-chg-trip0 {
+				temperature = <44>;
+				hysteresis = <3>;
+				type = "passive";
+			};
+
+			xo_chg_trip1: xo-chg-trip1 {
+				temperature = <47>;
+				hysteresis = <3>;
+				type = "passive";
+			};
+
+			xo_chg_trip2: xo-chg-trip2 {
+				temperature = <53>;
+				hysteresis = <2>;
+				type = "passive";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&xo_chg_trip0>;
+				cooling-device = <&qpnp_smbcharger 5 5>;
+			};
+
+			map1 {
+				trip = <&xo_chg_trip1>;
+				cooling-device = <&qpnp_smbcharger 8 8>;
+			};
+
+			map2 {
+				trip = <&xo_chg_trip2>;
+				cooling-device = <&qpnp_smbcharger 10 10>;
+			};
+		};
+	};
+
+	usb-therm-chg {
+		polling-delay-passive = <5000>;
+		polling-delay = <5000>;
+		thermal-sensors = <&pm8937_vadc 0x13>;
+		thermal-governor = "step_wise";
+
+		trips {
+			usb_chg_trip: usb-chg-trip {
+				temperature = <80>;
+				hysteresis = <30>;
+				type = "passive";
+			};
+		};
+
+		cooling-maps {
+			map0 {
+				trip = <&usb_chg_trip>;
+				cooling-device = <&qpnp_smbcharger 10 10>;
+			};
+		};
+	};
 
 	usb-therm-adc {
 		polling-delay-passive = <0>;

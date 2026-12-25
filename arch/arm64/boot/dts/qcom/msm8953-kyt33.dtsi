@@ -417,6 +417,7 @@
 
 	qcom,float-voltage-mv = <4300>;
 	qcom,float-voltage-comp = <10>;
+	qcom,soft-jeita-fcc-ma = <1200>;
 	qcom,iterm-ma = <300>;
 	qcom,fastchg-current-ma = <2000>;
 	/* Battery currents */
@@ -590,6 +591,16 @@
 &thermal_zones {
 	/delete-node/ case-therm-adc;
 	/delete-node/ case-therm-step;
+
+	/* set point of the vendor thermal configuration */
+	deca-cpu-max-step {
+		trips {
+			cpu-trip {
+				temperature = <60000>;
+				hysteresis = <10000>;
+			};
+		};
+	};
 
 	led-therm-adc {
 		polling-delay-passive = <0>;
