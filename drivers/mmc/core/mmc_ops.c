@@ -399,12 +399,21 @@ int mmc_get_ext_csd(struct mmc_card *card, u8 **new_ext_csd)
 
 	err = mmc_send_cxd_data(card, card->host, MMC_SEND_EXT_CSD, ext_csd,
 				512);
-	if (err)
+	if (err) {
 		kfree(ext_csd);
-	else
-		*new_ext_csd = ext_csd;
+		return err;
+	}
 
-	return err;
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	/* The Hynix parts on this board report switch times that are too low */
+	if (card->cid.manfid == CID_MANFID_HYNIX) {
+		ext_csd[EXT_CSD_PART_SWITCH_TIME] = 0x10;
+		ext_csd[EXT_CSD_GENERIC_CMD6_TIME] = 0x10;
+	}
+#endif
+	*new_ext_csd = ext_csd;
+
+	return 0;
 }
 EXPORT_SYMBOL_GPL(mmc_get_ext_csd);
 

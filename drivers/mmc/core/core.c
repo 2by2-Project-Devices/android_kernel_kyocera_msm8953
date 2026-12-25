@@ -4168,6 +4168,9 @@ EXPORT_SYMBOL(mmc_can_discard);
 
 int mmc_can_sanitize(struct mmc_card *card)
 {
+	/* The Kyocera boards never issue SANITIZE. */
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA))
+		return 0;
 	if (!mmc_can_trim(card) && !mmc_can_erase(card))
 		return 0;
 	if (card->ext_csd.sec_feature_support & EXT_CSD_SEC_SANITIZE)

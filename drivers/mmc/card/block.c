@@ -1547,8 +1547,12 @@ static int get_card_status(struct mmc_card *card, u32 *status, int retries)
 	return err;
 }
 
+static int send_stop(struct mmc_card *card, unsigned int timeout_ms,
+		struct request *req, int *gen_err, u32 *stop_status);
+
 static int card_busy_detect(struct mmc_card *card, unsigned int timeout_ms,
-		bool hw_busy_detect, struct request *req, int *gen_err)
+		bool hw_busy_detect, struct request *req, int *gen_err,
+		bool from_stop)
 {
 	unsigned long timeout = jiffies + msecs_to_jiffies(timeout_ms);
 	int err = 0;
@@ -1566,6 +1570,20 @@ static int card_busy_detect(struct mmc_card *card, unsigned int timeout_ms,
 			pr_err("%s: %s: error sending status cmd, status %#x\n",
 				req->rq_disk->disk_name, __func__, status);
 			*gen_err = 1;
+		}
+
+		/*
+		 * A write to a write-protected group leaves the card waiting
+		 * for data. The boot chain protects some partitions this way.
+		 */
+		if (!from_stop && (status & R1_WP_VIOLATION) &&
+		    R1_CURRENT_STATE(status) == R1_STATE_RCV) {
+			u32 stop_status;
+
+			pr_err("%s: write protect violation, status %#x\n",
+			       req->rq_disk->disk_name, status);
+			return send_stop(card, timeout_ms, req, gen_err,
+					 &stop_status);
 		}
 
 		/* We may rely on the host hw to handle busy detection.*/
@@ -1637,7 +1655,8 @@ static int send_stop(struct mmc_card *card, unsigned int timeout_ms,
 		*gen_err = 1;
 	}
 
-	return card_busy_detect(card, timeout_ms, use_r1b_resp, req, gen_err);
+	return card_busy_detect(card, timeout_ms, use_r1b_resp, req, gen_err,
+				true);
 }
 
 #define ERR_NOMEDIUM	3
@@ -2316,7 +2335,7 @@ static int mmc_blk_err_check(struct mmc_card *card,
 		}
 
 		err = card_busy_detect(card, MMC_BLK_TIMEOUT_MS, false, req,
-					&gen_err);
+					&gen_err, false);
 		if (err)
 			return MMC_BLK_CMD_ERR;
 	}
