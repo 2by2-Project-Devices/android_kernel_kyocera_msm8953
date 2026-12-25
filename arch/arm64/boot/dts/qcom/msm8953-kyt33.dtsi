@@ -11,6 +11,7 @@
  * GNU General Public License for more details.
  */
 
+#include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include "pmi8950.dtsi"
 #include "msm8953-pmi8950.dtsi"
@@ -88,6 +89,13 @@
 		console-size = <0x80000>;
 		pmsg-size = <0x40000>;
 		ecc-size = <16>;
+	};
+
+	usb_therm {
+		compatible = "kyocera,usb-therm";
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb_therm_default>;
+		overheat-gpios = <&pm8953_gpios 5 GPIO_ACTIVE_LOW>;
 	};
 
 	gpio_keys {
@@ -453,6 +461,18 @@
 				qcom,s2-timer = <250>;
 				qcom,s2-type = <8>;
 			};
+		};
+	};
+};
+
+&pm8953_gpios {
+	usb_therm {
+		usb_therm_default: usb_therm_default {
+			pins = "gpio5";
+			function = "normal";
+			input-enable;
+			bias-disable;
+			power-source = <3>;
 		};
 	};
 };
