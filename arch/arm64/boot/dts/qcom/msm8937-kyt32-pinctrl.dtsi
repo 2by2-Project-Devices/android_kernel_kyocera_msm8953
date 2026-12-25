@@ -91,6 +91,154 @@
 			bias-pull-down;
 		};
 	};
+
+	/* The sensor hub: MOSI and CLK, MISO, CS */
+	spi8_default: spi8_default {
+		mux {
+			pins = "gpio96", "gpio99";
+			function = "blsp_spi8";
+		};
+
+		config {
+			pins = "gpio96", "gpio99";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	spi8_sleep: spi8_sleep {
+		mux {
+			pins = "gpio96", "gpio99";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio96", "gpio99";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	spi8_miso_default: spi8_miso_default {
+		mux {
+			pins = "gpio97";
+			function = "blsp_spi8";
+		};
+
+		config {
+			pins = "gpio97";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	spi8_miso_sleep: spi8_miso_sleep {
+		mux {
+			pins = "gpio97";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio97";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	spi8_cs0_active: spi8_cs0_active {
+		mux {
+			pins = "gpio98";
+			function = "blsp_spi8";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	spi8_cs0_sleep: spi8_cs0_sleep {
+		mux {
+			pins = "gpio98";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	micon_rst_n_active: micon_rst_n_active {
+		mux {
+			pins = "gpio90";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio90";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	micon_rst_n_suspend: micon_rst_n_suspend {
+		mux {
+			pins = "gpio90";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio90";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	micon_brmp_active: micon_brmp_active {
+		mux {
+			pins = "gpio125";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio125";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	micon_int_n_active: micon_int_n_active {
+		mux {
+			pins = "gpio127";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio127";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	proximity_int_n: proximity_int_n {
+		mux {
+			pins = "gpio43";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio43";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
 };
 
 /* The bus lines stay with the controller while the bus is idle */

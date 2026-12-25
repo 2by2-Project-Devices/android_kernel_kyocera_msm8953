@@ -49,7 +49,72 @@
 	};
 };
 
+/ {
+	aliases {
+		spi8 = &spi_8;
+	};
+};
+
 &soc {
+	/* Where the sensor hub is */
+	spi_8: spi@7af8000 { /* BLSP2 QUP4 */
+		compatible = "qcom,spi-qup-v2";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reg-names = "spi_physical", "spi_bam_physical";
+		reg = <0x7af8000 0x600>,
+			<0x7ac4000 0x1f000>;
+		interrupt-names = "spi_irq", "spi_bam_irq";
+		interrupts = <0 302 0>, <0 239 0>;
+		spi-max-frequency = <19200000>;
+		pinctrl-names = "spi_default", "spi_sleep";
+		pinctrl-0 = <&spi8_default &spi8_miso_default &spi8_cs0_active>;
+		pinctrl-1 = <&spi8_sleep &spi8_miso_sleep &spi8_cs0_sleep>;
+		clocks = <&clock_gcc clk_gcc_blsp2_ahb_clk>,
+			<&clock_gcc clk_gcc_blsp2_qup4_spi_apps_clk>;
+		clock-names = "iface_clk", "core_clk";
+		qcom,infinite-mode = <0>;
+		qcom,use-bam;
+		qcom,use-pinctrl;
+		qcom,ver-reg-exists;
+		qcom,bam-consumer-pipe-index = <10>;
+		qcom,bam-producer-pipe-index = <11>;
+		qcom,master-id = <84>;
+
+		sensor_micon@0 {
+			compatible = "sensor_micon";
+			reg = <0>;
+			spi-max-frequency = <3840000>;
+			spi-cs-high;
+			pinctrl-names = "sensor_micon_active",
+				"sensor_micon_sleep";
+			pinctrl-0 = <&micon_int_n_active &micon_brmp_active
+				&micon_rst_n_active>;
+			pinctrl-1 = <&micon_int_n_active &micon_brmp_active
+				&micon_rst_n_suspend>;
+			LAPIS,rst-gpio = <&tlmm 90 0>;
+			LAPIS,brmp-gpio = <&tlmm 125 0>;
+			LAPIS,int-gpio = <&tlmm 127 0>;
+			micon-acc-conv_axis = /bits/ 8 <0>;
+			micon-gyro-conv_axis = /bits/ 8 <0>;
+			micon-mag-conv_axis = /bits/ 8 <0>;
+			micon-timestamp-adjust-sensor = <1861716963>;
+			micon-timestamp-adjust-app = <3000111105>;
+			micon-timestamp-adjust-dailys = <3000111105>;
+			micon-mag-static_matrix = <0x2648 0xffc4 0x006e
+						   0xff9c 0x27d8 0x0032
+						   0x00d2 0x0028 0x2896>;
+			micon-fw-version = <0x0e02000a>;
+		};
+	};
+
+	sensor_power {
+		compatible = "kc,sensor-power-driver";
+		vsensor-gpio-ctrl;
+		vsensor_18-gpio = <&tlmm 35 0>;
+		vsensor_18-power-wait-ms = <50>;
+	};
+
 	qcom,msm-imem@8600000 {
 		/delete-node/ dload_type@1c;
 
@@ -189,6 +254,25 @@
 	qcom,clk-freq-out = <350000>;
 	qcom,fs-clk-div = <33>;
 	qcom,high-time-clk-div = <16>;
+
+	rpr0521@38 { /* light and proximity */
+		compatible = "rpr0521_i2c";
+		reg = <0x38>;
+		pinctrl-names = "default", "active", "suspend";
+		pinctrl-0 = <&proximity_int_n>;
+		pinctrl-1 = <&proximity_int_n>;
+		pinctrl-2 = <&proximity_int_n>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <43 IRQ_TYPE_EDGE_FALLING>;
+		rpr0521,psals-power-offon-interval-ms = <10>;
+		rpr0521,psals-power-on-wait-ms = <5>;
+		rpr0521,psals-power-normal-wait-ms = <1>;
+		psals-vcc-supply = <&pm8937_l10>;
+		psals-vcc-min-voltage = <3000000>;
+		psals-vcc-max-voltage = <3000000>;
+		psals-vcc-on-load-current = <5000>;
+		psals-vcc-off-load-current = <300>;
+	};
 };
 
 &i2c_3 {
@@ -458,6 +542,23 @@
 };
 
 &pm8937_gpios {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sens_sleep_clk_default>;
+
+	/* The 32 kHz clock of the sensor hub */
+	sens_sleep_clk {
+		sens_sleep_clk_default: sens_sleep_clk_default {
+			pins = "gpio2";
+			function = "func1";
+			input-disable;
+			output-low;	/* not inverted */
+			bias-disable;
+			drive-push-pull;
+			power-source = <3>;
+			qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
+		};
+	};
+
 	usb_therm_wake {
 		usb_therm_wake_default: usb_therm_wake_default {
 			pins = "gpio1";
