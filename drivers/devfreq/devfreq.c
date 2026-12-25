@@ -638,10 +638,13 @@ struct devfreq *devfreq_add_device(struct device *dev,
 	return devfreq;
 
 err_init:
-	list_del(&devfreq->node);
+	/* The release callback deletes the node again and frees devfreq */
+	list_del_init(&devfreq->node);
+	devfreq->governor = NULL;
 	mutex_unlock(&devfreq_list_lock);
 
 	device_unregister(&devfreq->dev);
+	devfreq = NULL;
 err_dev:
 	if (devfreq)
 		kfree(devfreq);
