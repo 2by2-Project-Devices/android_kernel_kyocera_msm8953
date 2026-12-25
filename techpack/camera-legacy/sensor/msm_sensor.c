@@ -9,6 +9,11 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
+#include "msm.h"
 #include "msm_sensor.h"
 #include "msm_sd.h"
 #include "camera.h"
@@ -276,6 +281,8 @@ int legacy_msm_sensor_match_id(struct msm_sensor_ctrl_t *s_ctrl)
 		&chipid, MSM_CAMERA_I2C_WORD_DATA);
 	if (rc < 0) {
 		pr_err("%s: %s: read id failed\n", __func__, sensor_name);
+		legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id,
+			MSM_CAMERA_PRIV_I2C_ERROR);
 		return rc;
 	}
 
@@ -532,6 +539,10 @@ static int msm_sensor_config32(struct msm_sensor_ctrl_t *s_ctrl,
 				i2c_write_table_sync(s_ctrl->sensor_i2c_client,
 				&conf_array);
 
+		if (rc < 0) {
+			legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id,
+				MSM_CAMERA_PRIV_I2C_ERROR);
+		}
 		kfree(reg_setting);
 		break;
 	}
@@ -602,11 +613,67 @@ static int msm_sensor_config32(struct msm_sensor_ctrl_t *s_ctrl,
 
 		if (rc < 0) {
 			pr_err("%s:%d: i2c_read failed\n", __func__, __LINE__);
+			legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id,
+				MSM_CAMERA_PRIV_I2C_ERROR);
 			break;
 		}
-		read_config_ptr->data = local_data;
+		if (copy_to_user(&read_config_ptr->data,
+				&local_data, sizeof(local_data))) {
+			pr_err("%s:%d failed\n", __func__, __LINE__);
+			rc = -EFAULT;
+			break;
+		}
 		break;
 	}
+    case CFG_READ_I2C_ARRAY: {
+        struct msm_camera_i2c_read_config_array_t read_config_array;
+        struct msm_camera_i2c_read_config_array_t *read_config_ptr = NULL;
+        struct msm_camera_i2c_read_config_array_t32 read_config_array_t32;
+        char *local_data;
+
+        read_config_ptr =
+            (struct msm_camera_i2c_read_config_array_t *)
+            compat_ptr(cdata->cfg.setting);
+
+        if (copy_from_user(&read_config_array_t32, read_config_ptr,
+            sizeof(struct msm_camera_i2c_read_config_array_t32))) {
+            pr_err("%s:%d failed\n", __func__, __LINE__);
+            rc = -EFAULT;
+            break;
+        }
+
+        read_config_array.reg_addr = read_config_array_t32.reg_addr;
+        read_config_array.size     = read_config_array_t32.size;
+        read_config_array.data     = compat_ptr(read_config_array_t32.data);
+
+        s_ctrl->sensor_i2c_client->addr_type = MSM_CAMERA_I2C_WORD_ADDR;
+
+        local_data = kmalloc(read_config_array.size, GFP_KERNEL | GFP_DMA);
+        if (!local_data) {
+          rc = -ENOMEM;
+          break;
+        }
+
+        rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->i2c_read_seq(
+                s_ctrl->sensor_i2c_client,
+                read_config_array.reg_addr,
+                local_data, read_config_array.size);
+        if (rc < 0) {
+            pr_err("%s:%d failed rc %d\n", __func__, __LINE__, rc);
+            legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id, MSM_CAMERA_PRIV_I2C_ERROR);
+            rc = -EFAULT;
+            kfree(local_data);
+            break;
+        }
+
+        if (copy_to_user(read_config_array.data, local_data, read_config_array.size)) {
+            pr_err("%s:%d failed\n", __func__, __LINE__);
+            legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id, MSM_CAMERA_PRIV_I2C_ERROR);
+            rc = -EFAULT;
+        }
+        kfree(local_data);
+        break;
+    }
 	case CFG_SLAVE_WRITE_I2C_ARRAY: {
 		struct msm_camera_i2c_array_write_config32 write_config32;
 		struct msm_camera_i2c_array_write_config write_config;
@@ -698,6 +765,10 @@ static int msm_sensor_config32(struct msm_sensor_ctrl_t *s_ctrl,
 		rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->i2c_write_table(
 			s_ctrl->sensor_i2c_client, &(write_config.conf_array));
 
+		if (rc < 0) {
+			legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id,
+				MSM_CAMERA_PRIV_I2C_ERROR);
+		}
 		s_ctrl->sensor_i2c_client->addr_type = orig_addr_type;
 		if (s_ctrl->sensor_i2c_client->cci_client) {
 			s_ctrl->sensor_i2c_client->cci_client->sid =
@@ -771,6 +842,10 @@ static int msm_sensor_config32(struct msm_sensor_ctrl_t *s_ctrl,
 		rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
 			i2c_write_seq_table(s_ctrl->sensor_i2c_client,
 			&conf_array);
+		if (rc < 0) {
+			legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id,
+				MSM_CAMERA_PRIV_I2C_ERROR);
+		}
 		kfree(reg_setting);
 		break;
 	}
@@ -1121,6 +1196,54 @@ int legacy_msm_sensor_config(struct msm_sensor_ctrl_t *s_ctrl, void __user *argp
 		read_config_ptr->data = local_data;
 		break;
 	}
+    case CFG_READ_I2C_ARRAY: {
+        struct msm_camera_i2c_read_config_array_t read_config_array;
+        struct msm_camera_i2c_read_config_array_t *read_config_ptr = NULL;
+        struct msm_camera_i2c_read_config_array_t32 read_config_array_t32;
+        char *local_data;
+
+        read_config_ptr =
+            (struct msm_camera_i2c_read_config_array_t *)(cdata->cfg.setting);
+
+        if (copy_from_user(&read_config_array_t32, read_config_ptr,
+            sizeof(struct msm_camera_i2c_read_config_array_t32))) {
+            pr_err("%s:%d failed\n", __func__, __LINE__);
+            rc = -EFAULT;
+            break;
+        }
+
+        read_config_array.reg_addr = read_config_array_t32.reg_addr;
+        read_config_array.size     = read_config_array_t32.size;
+        read_config_array.data     = compat_ptr(read_config_array_t32.data);
+
+        s_ctrl->sensor_i2c_client->addr_type = MSM_CAMERA_I2C_WORD_ADDR;
+
+        local_data = kmalloc(read_config_array.size, GFP_KERNEL | GFP_DMA);
+        if (!local_data) {
+          rc = -ENOMEM;
+          break;
+        }
+
+        rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->i2c_read_seq(
+                s_ctrl->sensor_i2c_client,
+                read_config_array.reg_addr,
+                local_data, read_config_array.size);
+        if (rc < 0) {
+            pr_err("%s:%d failed rc %d\n", __func__, __LINE__, rc);
+            legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id, MSM_CAMERA_PRIV_I2C_ERROR);
+            rc = -EFAULT;
+            kfree(local_data);
+            break;
+        }
+
+        if (copy_to_user(read_config_array.data, local_data, read_config_array.size)) {
+            pr_err("%s:%d failed\n", __func__, __LINE__);
+            legacy_msm_error_notify((unsigned int)s_ctrl->sensordata->sensor_info->session_id, MSM_CAMERA_PRIV_I2C_ERROR);
+            rc = -EFAULT;
+        }
+        kfree(local_data);
+        break;
+    }
 	case CFG_SLAVE_WRITE_I2C_ARRAY: {
 		struct msm_camera_i2c_array_write_config write_config;
 		struct msm_camera_i2c_reg_array *reg_setting = NULL;

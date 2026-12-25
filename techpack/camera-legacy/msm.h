@@ -9,6 +9,10 @@
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
  */
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
 
 #ifndef _MSM_H
 #define _MSM_H
@@ -137,6 +141,7 @@ struct vb2_queue *legacy_msm_get_stream_vb2q(unsigned int session_id,
 struct msm_stream *legacy_msm_get_stream_from_vb2q(struct vb2_queue *q);
 struct msm_session *legacy_msm_get_session_from_vb2q(struct vb2_queue *q);
 struct msm_session *legacy_msm_session_find(unsigned int session_id);
+void legacy_msm_error_notify(unsigned int session_id, unsigned int err_type);
 #ifdef CONFIG_COMPAT
 long legacy_msm_copy_camera_private_ioctl_args(unsigned long arg,
 	struct msm_camera_private_ioctl_arg *k_ioctl,
