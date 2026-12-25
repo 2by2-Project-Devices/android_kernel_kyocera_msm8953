@@ -1,0 +1,13 @@
+KYOCERA camera temperature
+
+Required properties:
+- compatible:		"kyocera,hkadc"
+- qcom,hkadc-vadc:	phandle of the VADC which measures the camera
+			thermistor on its P_MUX1_1_1 channel
+
+Example:
+
+	hkadc {
+		compatible = "kyocera,hkadc";
+		qcom,hkadc-vadc = <&pmi8950_vadc>;
+	};

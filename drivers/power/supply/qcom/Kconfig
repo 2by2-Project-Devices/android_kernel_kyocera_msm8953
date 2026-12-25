@@ -181,4 +181,12 @@ config KYOCERA_USB_THERM
 	  Say Y here to stop the charger while a comparator reports that the
 	  USB connector is too hot.
 
+config KYOCERA_HKADC
+	bool "KYOCERA camera temperature"
+	depends on MACH_KYOCERA_KYT32 && SENSORS_QPNP_ADC_VOLTAGE
+	default y
+	help
+	  Say Y here to report the temperature of the camera to the vendor
+	  camera HAL, which stops the camera when it gets too hot.
+
 endmenu

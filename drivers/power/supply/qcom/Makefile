@@ -15,3 +15,4 @@ obj-$(CONFIG_SMB1390_CHARGE_PUMP)	+= smb1390-charger.o pmic-voter.o
 obj-$(CONFIG_QPNP_VM_BMS) += qpnp-vm-bms.o batterydata-lib.o batterydata-interface.o
 obj-$(CONFIG_QPNP_LINEAR_CHARGER)	+= qpnp-linear-charger.o
 obj-$(CONFIG_KYOCERA_USB_THERM)	+= kyocera-usb-therm.o
+obj-$(CONFIG_KYOCERA_HKADC)	+= kyocera-hkadc.o
