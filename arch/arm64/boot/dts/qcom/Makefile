@@ -674,6 +674,12 @@ endif
 
 dtb-$(CONFIG_ARCH_SDM845_VM) += sdm845-vm.dtb
 
+# The Kyocera bootloaders match the MTP IDs. Append only the tree of the board.
+ifeq ($(CONFIG_MACH_KYOCERA),y)
+dtb-y	:=
+dtb-$(CONFIG_MACH_KYOCERA_KYT32) += msm8937-pmi8950-kyt32.dtb
+endif
+
 always		:= $(dtb-y)
 subdir-y	:= $(dts-dirs)
 clean-files	:= *.dtb

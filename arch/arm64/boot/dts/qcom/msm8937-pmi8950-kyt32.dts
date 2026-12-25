@@ -1,0 +1,24 @@
+/*
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+/dts-v1/;
+
+#include "msm8937.dtsi"
+#include "msm8937-kyt32.dtsi"
+
+/ {
+	model = "KYOCERA KYT32";
+	/* The bootloader selects the tree by the MTP IDs below */
+	compatible = "kyocera,kyt32", "qcom,msm8937-mtp", "qcom,msm8937",
+			"qcom,mtp";
+	qcom,board-id = <8 0>;
+	qcom,pmic-id = <0x10019 0x010011 0x0 0x0>;
+};
