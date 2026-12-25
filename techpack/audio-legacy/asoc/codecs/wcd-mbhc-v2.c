@@ -235,7 +235,8 @@ static int wcd_event_notify(struct notifier_block *self, unsigned long val,
 			  mbhc->is_hs_recording);
 		break;
 	case WCD_EVENT_POST_MICBIAS_2_ON:
-		if (!mbhc->micbias_enable)
+		/* Kyocera uses the high micbias for every headset */
+		if (!IS_ENABLED(CONFIG_MACH_KYOCERA) && !mbhc->micbias_enable)
 			goto out_micb_en;
 		if (mbhc->mbhc_cb->mbhc_common_micb_ctrl) {
 			mbhc->mbhc_cb->mbhc_common_micb_ctrl(component,
@@ -359,7 +360,8 @@ out_micb_en:
 		if (micbias2)
 			/* Disable cs, pullup & enable micbias */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_MB);
-		else
+		else if (!IS_ENABLED(CONFIG_MACH_KYOCERA) ||
+			 mbhc->current_plug != MBHC_PLUG_TYPE_NONE)
 			/* Disable micbias, enable pullup & cs */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_PULLUP);
 		break;
@@ -369,7 +371,8 @@ out_micb_en:
 		if (micbias2)
 			/* Disable cs, pullup & enable micbias */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_MB);
-		else
+		else if (!IS_ENABLED(CONFIG_MACH_KYOCERA) ||
+			 mbhc->current_plug != MBHC_PLUG_TYPE_NONE)
 			/* Disable micbias, enable pullup & cs */
 			wcd_enable_curr_micbias(mbhc, WCD_MBHC_EN_PULLUP);
 		break;
@@ -534,6 +537,11 @@ void wcd_mbhc_hs_elec_irq(struct wcd_mbhc *mbhc, int irq_type,
 
 	WCD_MBHC_RSC_ASSERT_LOCKED(mbhc);
 
+	/* Kyocera relies on the mechanical switch to detect the removal */
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA) &&
+	    irq_type == WCD_MBHC_ELEC_HS_REM && enable)
+		return;
+
 	if (irq_type == WCD_MBHC_ELEC_HS_INS)
 		irq = mbhc->intr_ids->mbhc_hs_ins_intr;
 	else if (irq_type == WCD_MBHC_ELEC_HS_REM)
@@ -555,6 +563,18 @@ void wcd_mbhc_hs_elec_irq(struct wcd_mbhc *mbhc, int irq_type,
 	}
 }
 EXPORT_SYMBOL(wcd_mbhc_hs_elec_irq);
+
+static void wcd_mbhc_report_headset(struct wcd_mbhc *mbhc, int status)
+{
+	/* Kyocera reports headphones and headsets only */
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA) &&
+	    mbhc->current_plug != MBHC_PLUG_TYPE_HEADPHONE &&
+	    mbhc->current_plug != MBHC_PLUG_TYPE_HEADSET)
+		return;
+
+	wcd_mbhc_jack_report(mbhc, &mbhc->headset_jack, status,
+			     WCD_MBHC_JACK_MASK);
+}
 
 void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 				enum snd_jack_types jack_type)
@@ -605,8 +625,7 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 		mbhc->zl = mbhc->zr = 0;
 		pr_debug("%s: Reporting removal %d(%x)\n", __func__,
 			 jack_type, mbhc->hph_status);
-		wcd_mbhc_jack_report(mbhc, &mbhc->headset_jack,
-				mbhc->hph_status, WCD_MBHC_JACK_MASK);
+		wcd_mbhc_report_headset(mbhc, mbhc->hph_status);
 		wcd_mbhc_set_and_turnoff_hph_padac(mbhc);
 		hphrocp_off_report(mbhc, SND_JACK_OC_HPHR);
 		hphlocp_off_report(mbhc, SND_JACK_OC_HPHL);
@@ -646,8 +665,7 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 			if (!mbhc->force_linein) {
 				pr_debug("%s: Reporting removal (%x)\n",
 					 __func__, mbhc->hph_status);
-				wcd_mbhc_jack_report(mbhc, &mbhc->headset_jack,
-					0, WCD_MBHC_JACK_MASK);
+				wcd_mbhc_report_headset(mbhc, 0);
 			}
 			if (mbhc->hph_status == SND_JACK_LINEOUT) {
 
@@ -787,11 +805,14 @@ void wcd_mbhc_report_plug(struct wcd_mbhc *mbhc, int insertion,
 
 		pr_debug("%s: Reporting insertion %d(%x)\n", __func__,
 			 jack_type, mbhc->hph_status);
-		wcd_mbhc_jack_report(mbhc, &mbhc->headset_jack,
-				    (mbhc->hph_status | SND_JACK_MECHANICAL),
-				    WCD_MBHC_JACK_MASK);
+		wcd_mbhc_report_headset(mbhc,
+				mbhc->hph_status | SND_JACK_MECHANICAL);
 		wcd_mbhc_clr_and_turnon_hph_padac(mbhc);
 	}
+#ifdef CONFIG_MACH_KYOCERA
+	if (mbhc->mbhc_cfg->plug_event)
+		mbhc->mbhc_cfg->plug_event(insertion);
+#endif
 	pr_debug("%s: leave hph_status %x\n", __func__, mbhc->hph_status);
 }
 EXPORT_SYMBOL(wcd_mbhc_report_plug);
@@ -990,6 +1011,13 @@ static void wcd_mbhc_swch_irq_handler(struct wcd_mbhc *mbhc)
 		if (wcd_mbhc_moisture_detect(mbhc, detection_type))
 			goto done;
 
+		if (IS_ENABLED(CONFIG_MACH_KYOCERA)) {
+			/* Let the plug settle before looking at it */
+			WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_BTN_ISRC_CTL, 0);
+			WCD_MBHC_REG_UPDATE_BITS(WCD_MBHC_FSM_EN, 0);
+			msleep(500);
+		}
+
 		/* Make sure MASTER_BIAS_CTL is enabled */
 		mbhc->mbhc_cb->mbhc_bias(component, true);
 
@@ -1132,6 +1160,10 @@ int wcd_mbhc_get_button_mask(struct wcd_mbhc *mbhc)
 	btn = mbhc->mbhc_cb->map_btn_code_to_num(mbhc->component);
 
 	pr_info("%s: button %d\n", __func__, btn);
+
+	/* There are three buttons, the higher limits are all the same */
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA) && btn > 2)
+		btn = 2;
 
 	switch (btn) {
 	case 0:
@@ -1284,7 +1316,9 @@ static irqreturn_t wcd_mbhc_release_handler(int irq, void *data)
 	 * in this case. So skip the check here.
 	 */
 	if (mbhc->mbhc_detection_logic == WCD_DETECTION_LEGACY &&
-		mbhc->current_plug == MBHC_PLUG_TYPE_HEADPHONE) {
+		mbhc->current_plug == MBHC_PLUG_TYPE_HEADPHONE &&
+		(!IS_ENABLED(CONFIG_MACH_KYOCERA) ||
+		 mbhc->hs_detect_work_stop)) {
 		wcd_mbhc_find_plug_and_report(mbhc, MBHC_PLUG_TYPE_HEADSET);
 		goto exit;
 

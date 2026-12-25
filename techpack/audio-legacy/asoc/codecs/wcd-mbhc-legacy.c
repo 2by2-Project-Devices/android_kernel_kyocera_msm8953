@@ -128,6 +128,10 @@ static int wcd_check_cross_conn(struct wcd_mbhc *mbhc)
 		return -EINVAL;
 	}
 
+	/* Kyocera does not support plugs with ground and mic swapped */
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA))
+		return false;
+
 	/* If PA is enabled, dont check for cross-connection */
 	if (mbhc->mbhc_cb->hph_pa_on_status)
 		if (mbhc->mbhc_cb->hph_pa_on_status(mbhc->component))
