@@ -640,9 +640,10 @@
 	};
 
 	/*
-	 * Charge current by skin and connector temperature. The VADC zones
-	 * count in degrees Celsius, not in millidegrees. The cooling states
-	 * are indexes into qcom,thermal-mitigation, 10 stops charging.
+	 * Charge current by skin and connector temperature. The unit depends
+	 * on the scaling of the ADC channel: xo_therm counts in millidegrees
+	 * Celsius, usb_therm in degrees. The cooling states are indexes into
+	 * qcom,thermal-mitigation, 10 stops charging.
 	 */
 	xo-therm-chg {
 		polling-delay-passive = <5000>;
@@ -652,20 +653,20 @@
 
 		trips {
 			xo_chg_trip0: xo-chg-trip0 {
-				temperature = <44>;
-				hysteresis = <3>;
+				temperature = <44000>;
+				hysteresis = <3000>;
 				type = "passive";
 			};
 
 			xo_chg_trip1: xo-chg-trip1 {
-				temperature = <47>;
-				hysteresis = <3>;
+				temperature = <47000>;
+				hysteresis = <3000>;
 				type = "passive";
 			};
 
 			xo_chg_trip2: xo-chg-trip2 {
-				temperature = <53>;
-				hysteresis = <2>;
+				temperature = <53000>;
+				hysteresis = <2000>;
 				type = "passive";
 			};
 		};
