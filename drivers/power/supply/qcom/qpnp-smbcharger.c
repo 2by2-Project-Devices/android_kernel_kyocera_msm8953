@@ -341,6 +341,8 @@ enum wake_reason {
 /* ICL VOTERS */
 #define PSY_ICL_VOTER		"PSY_ICL_VOTER"
 #define THERMAL_ICL_VOTER	"THERMAL_ICL_VOTER"
+/* limits the battery current instead of the input current */
+#define THERMAL_FCC_VOTER	"THERMAL_FCC_VOTER"
 #define HVDCP_ICL_VOTER		"HVDCP_ICL_VOTER"
 #define USER_ICL_VOTER		"USER_ICL_VOTER"
 #define WEAK_CHARGER_ICL_VOTER	"WEAK_CHARGER_ICL_VOTER"
@@ -440,19 +442,34 @@ module_param_named(
 	int, 00600
 );
 
-static int smbchg_default_hvdcp_icl_ma = 1800;
+/* Input current limits the charging circuit is designed for */
+#if defined(CONFIG_MACH_KYOCERA_KYT32)
+#define DEFAULT_HVDCP_ICL_MA	1500
+#define DEFAULT_HVDCP3_ICL_MA	1600
+#define DEFAULT_DCP_ICL_MA	1500
+#elif defined(CONFIG_MACH_KYOCERA_KYT33)
+#define DEFAULT_HVDCP_ICL_MA	1800
+#define DEFAULT_HVDCP3_ICL_MA	1800
+#define DEFAULT_DCP_ICL_MA	1500
+#else
+#define DEFAULT_HVDCP_ICL_MA	1800
+#define DEFAULT_HVDCP3_ICL_MA	3000
+#define DEFAULT_DCP_ICL_MA	1800
+#endif
+
+static int smbchg_default_hvdcp_icl_ma = DEFAULT_HVDCP_ICL_MA;
 module_param_named(
 	default_hvdcp_icl_ma, smbchg_default_hvdcp_icl_ma,
 	int, 00600
 );
 
-static int smbchg_default_hvdcp3_icl_ma = 3000;
+static int smbchg_default_hvdcp3_icl_ma = DEFAULT_HVDCP3_ICL_MA;
 module_param_named(
 	default_hvdcp3_icl_ma, smbchg_default_hvdcp3_icl_ma,
 	int, 00600
 );
 
-static int smbchg_default_dcp_icl_ma = 1800;
+static int smbchg_default_dcp_icl_ma = DEFAULT_DCP_ICL_MA;
 module_param_named(
 	default_dcp_icl_ma, smbchg_default_dcp_icl_ma,
 	int, 00600
@@ -2659,7 +2676,15 @@ static int smbchg_system_temp_level_set(struct smbchg_chip *chip,
 		goto out;
 	}
 
-	if (chip->therm_lvl_sel == 0) {
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA)) {
+		/* the thermal mitigation table holds battery currents */
+		rc = vote(chip->fcc_votable, THERMAL_FCC_VOTER,
+				chip->therm_lvl_sel != 0,
+				(int)chip->thermal_mitigation[
+							chip->therm_lvl_sel]);
+		if (rc < 0)
+			pr_err("Couldn't vote for thermal FCC rc=%d\n", rc);
+	} else if (chip->therm_lvl_sel == 0) {
 		rc = vote(chip->usb_icl_votable, THERMAL_ICL_VOTER, false, 0);
 		if (rc < 0)
 			pr_err("Couldn't disable USB thermal ICL vote rc=%d\n",
