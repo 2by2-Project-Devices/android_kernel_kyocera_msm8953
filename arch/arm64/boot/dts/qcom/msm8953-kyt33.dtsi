@@ -16,6 +16,7 @@
 #include "pmi8950.dtsi"
 #include "msm8953-pmi8950.dtsi"
 #include "msm8953-kyt33-pinctrl.dtsi"
+#include "msm8953-kyt33-camera.dtsi"
 #include "msm8953-mdss-panels.dtsi"
 #include "dsi-panel-topkeen-1200p-video.dtsi"
 #include "dsi-panel-kingdisplay-1200p-video.dtsi"

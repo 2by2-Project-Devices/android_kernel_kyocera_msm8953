@@ -15,6 +15,7 @@
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include "pmi8950.dtsi"
 #include "msm8937-kyt32-pinctrl.dtsi"
+#include "msm8937-kyt32-camera.dtsi"
 #include "msm8937-mdss-panels.dtsi"
 #include "dsi-panel-kc-boe-wuxga-video.dtsi"
 
