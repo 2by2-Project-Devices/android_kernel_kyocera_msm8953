@@ -262,6 +262,7 @@
 &int_codec {
 	qcom,msm-mbhc-hphl-swh = <1>;
 	qcom,msm-hs-micbias-type = "internal";
+	kc,rcv-amp-gpio-ctrl = <&tlmm 8 0>;
 
 	qcom,audio-routing =
 			"RX_BIAS", "MCLK",
@@ -269,6 +270,7 @@
 			"INT_LDO_H", "MCLK",
 			"RX_I2S_CLK", "MCLK",
 			"TX_I2S_CLK", "MCLK",
+			"Rcv amp", "EAR",
 			"MIC BIAS External", "Handset Mic",
 			"MIC BIAS Internal2", "Headset Mic",
 			"MIC BIAS External", "Secondary Mic",

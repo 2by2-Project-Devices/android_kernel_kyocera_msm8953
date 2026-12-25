@@ -274,6 +274,7 @@
 &int_codec {
 	qcom,msm-mbhc-hphl-swh = <1>;
 	qcom,msm-micbias2-ext-cap;
+	kc,hs-ant-sel-gpio = <&tlmm 96 0>;
 
 	qcom,audio-routing =
 			"RX_BIAS", "MCLK",
