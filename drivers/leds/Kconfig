@@ -872,6 +872,19 @@ config LEDS_QPNP_WLED
 	  variable brightness.  It also supports outputting the Avdd supply for
 	  AMOLED displays.
 
+config LEDS_TRICOLOR
+	bool "Kyocera tricolor notification LED"
+	depends on LEDS_CLASS && MACH_KYOCERA
+	select LEDS_MSM_MDM if RPMSG=y
+	help
+	  Three GPIO driven LEDs that show up as one LED class device with an
+	  RGB brightness, plus a misc device that sets the blink pattern. The
+	  modem takes over the blinking when it is up, so that the
+	  application processor can sleep.
+
+config LEDS_MSM_MDM
+	bool
+
 comment "LED Triggers"
 source "drivers/leds/trigger/Kconfig"
 

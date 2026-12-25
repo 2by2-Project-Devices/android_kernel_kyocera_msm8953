@@ -27,6 +27,10 @@
 #include <linux/delay.h>
 #include <linux/leds-qpnp-wled.h>
 #include <linux/qpnp/qpnp-revid.h>
+#include <linux/kc_led.h>
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+#include "leds-qpnp-wled-kyt32.h"
+#endif
 
 /* base addresses */
 #define QPNP_WLED_CTRL_BASE		"qpnp-wled-ctrl-base"
@@ -1100,6 +1104,25 @@ static struct device_attribute qpnp_wled_attrs[] = {
 	__ATTR(secure_mode, 0664, NULL, qpnp_wled_irq_control),
 };
 
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+static struct qpnp_wled *kyt32_wled;
+static atomic_t kyt32_lcd_powered = ATOMIC_INIT(0);
+
+/*
+ * The panel shows garbage until mdss has finished its power-on sequence, so
+ * mdss tells when the backlight may be lit. A brightness that was requested
+ * before that is applied as soon as the panel is ready.
+ */
+void kyt32_wled_set_lcd_power(bool on)
+{
+	struct qpnp_wled *wled = READ_ONCE(kyt32_wled);
+
+	atomic_set(&kyt32_lcd_powered, on);
+	if (on && wled && wled->cdev.brightness)
+		queue_work(wled->wq, &wled->work);
+}
+#endif
+
 /* worker for setting wled brightness */
 static void qpnp_wled_work(struct work_struct *work)
 {
@@ -1116,6 +1139,14 @@ static void qpnp_wled_work(struct work_struct *work)
 	}
 
 	level = wled->cdev.brightness;
+
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	if (level && !atomic_read(&kyt32_lcd_powered)) {
+		pr_debug("panel is not ready, keep level %d for later\n", level);
+		goto unlock_mutex;
+	}
+	level = kyt32_wled_level[min_t(int, level, LED_FULL)];
+#endif
 
 	if (wled->brt_map_table) {
 		/*
@@ -1164,6 +1195,9 @@ static void qpnp_wled_work(struct work_struct *work)
 						level ? "en" : "dis");
 			goto unlock_mutex;
 		}
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+		usleep_range(100, 101);
+#endif
 	}
 
 	wled->prev_state = !!level;
@@ -2686,6 +2720,9 @@ static int qpnp_wled_probe(struct platform_device *pdev)
 	struct device_node *revid_node;
 	int rc = 0, i;
 	const __be32 *prop;
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	u8 reg;
+#endif
 
 	wled = devm_kzalloc(&pdev->dev, sizeof(*wled), GFP_KERNEL);
 	if (!wled)
@@ -2768,6 +2805,16 @@ static int qpnp_wled_probe(struct platform_device *pdev)
 
 	wled->cdev.max_brightness = WLED_MAX_LEVEL_4095;
 
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	wled->cdev.max_brightness = LED_FULL;
+
+	/* The bootloader may have left the backlight on for its splash */
+	rc = qpnp_wled_read_reg(wled,
+			QPNP_WLED_MODULE_EN_REG(wled->ctrl_base), &reg);
+	if (!rc && (reg & BIT(QPNP_WLED_MODULE_EN_SHIFT)))
+		wled->prev_state = true;
+#endif
+
 	rc = led_classdev_register(&pdev->dev, &wled->cdev);
 	if (rc) {
 		dev_err(&pdev->dev, "wled registration failed(%d)\n", rc);
@@ -2782,6 +2829,10 @@ static int qpnp_wled_probe(struct platform_device *pdev)
 			goto sysfs_fail;
 		}
 	}
+
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	WRITE_ONCE(kyt32_wled, wled);
+#endif
 
 	return 0;
 
@@ -2801,6 +2852,10 @@ static int qpnp_wled_remove(struct platform_device *pdev)
 {
 	struct qpnp_wled *wled = dev_get_drvdata(&pdev->dev);
 	int i;
+
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	WRITE_ONCE(kyt32_wled, NULL);
+#endif
 
 	for (i = 0; i < ARRAY_SIZE(qpnp_wled_attrs); i++)
 		sysfs_remove_file(&wled->cdev.dev->kobj,
