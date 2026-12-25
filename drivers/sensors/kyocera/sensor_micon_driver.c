@@ -1825,7 +1825,7 @@ void sns_get_logging_enable(unsigned long *logging_enable_status)
     return;
 }
 
-int32_t sns_suspend()
+int32_t sns_suspend(void)
 {
     int32_t ret = 0;
 
