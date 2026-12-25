@@ -91,6 +91,14 @@
 		ecc-size = <16>;
 	};
 
+	/* The speaker amplifier is on the quaternary MI2S */
+	cdc_quat_mi2s_gpios: msm_cdc_pinctrl_quat {
+		compatible = "qcom,msm-cdc-pinctrl";
+		pinctrl-names = "aud_active", "aud_sleep";
+		pinctrl-0 = <&sec_tlmm_lines_act>;
+		pinctrl-1 = <&sec_tlmm_lines_sus>;
+	};
+
 	usb_therm {
 		compatible = "kyocera,usb-therm";
 		pinctrl-names = "default";
@@ -271,7 +279,20 @@
 	};
 };
 
+&i2c_5 {
+	status = "ok";
+
+	tfa98xx@34 {
+		compatible = "nxp,tfa98xx";
+		reg = <0x34>;
+		reset-gpio = <&tlmm 66 0>;
+		irq-gpio = <&tlmm 97 0x2008>;
+	};
+};
+
 &int_codec {
+	qcom,msm-ext-pa = "primary", "quaternary";
+	qcom,quat-mi2s-gpios = <&cdc_quat_mi2s_gpios>;
 	qcom,msm-mbhc-hphl-swh = <1>;
 	qcom,msm-micbias2-ext-cap;
 	kc,hs-ant-sel-gpio = <&tlmm 96 0>;
