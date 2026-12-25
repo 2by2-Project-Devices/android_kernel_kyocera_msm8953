@@ -123,6 +123,7 @@ struct smbchg_chip {
 	int				fastchg_current_ma;
 	int				vfloat_mv;
 	int				fastchg_current_comp;
+	int				soft_jeita_fcc_ma;
 	int				float_voltage_comp;
 	int				resume_delta_mv;
 	int				safety_time;
@@ -339,12 +340,14 @@ enum wake_reason {
 	PM_ESR_PULSE = BIT(2),
 	PM_PARALLEL_TAPER = BIT(3),
 	PM_DETECT_HVDCP = BIT(4),
+	PM_KYOCERA_CHARGER = BIT(7),
 };
 
 /* fcc_voters */
 #define ESR_PULSE_FCC_VOTER	"ESR_PULSE_FCC_VOTER"
 #define BATT_TYPE_FCC_VOTER	"BATT_TYPE_FCC_VOTER"
 #define RESTRICTED_CHG_FCC_VOTER	"RESTRICTED_CHG_FCC_VOTER"
+#define SOFT_JEITA_FCC_VOTER	"SOFT_JEITA_FCC_VOTER"
 
 /* ICL VOTERS */
 #define PSY_ICL_VOTER		"PSY_ICL_VOTER"
@@ -4809,6 +4812,9 @@ static void handle_usb_removal(struct smbchg_chip *chip)
 		HVDCP_SHORT_DEGLITCH_VOTER, false, 0);
 	if (!chip->hvdcp_not_supported)
 		restore_from_hvdcp_detection(chip);
+
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA))
+		smbchg_relax(chip, PM_KYOCERA_CHARGER);
 }
 
 static bool is_usbin_uv_high(struct smbchg_chip *chip)
@@ -4880,6 +4886,10 @@ static void handle_usb_insertion(struct smbchg_chip *chip)
 		rc = enable_irq_wake(chip->aicl_done_irq);
 		chip->enable_aicl_wake = true;
 	}
+
+	/* the connector and skin temperatures are polled while charging */
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA))
+		smbchg_stay_awake(chip, PM_KYOCERA_CHARGER);
 }
 
 void update_usb_status(struct smbchg_chip *chip, bool usb_present, bool force)
@@ -6360,6 +6370,21 @@ static irqreturn_t batt_cold_handler(int irq, void *_chip)
 	return IRQ_HANDLED;
 }
 
+/* limit the charge current while the battery is cool or warm */
+static void smbchg_soft_jeita_fcc_update(struct smbchg_chip *chip)
+{
+	int rc;
+
+	if (chip->soft_jeita_fcc_ma <= 0)
+		return;
+
+	rc = vote(chip->fcc_votable, SOFT_JEITA_FCC_VOTER,
+			chip->batt_warm || chip->batt_cool,
+			chip->soft_jeita_fcc_ma);
+	if (rc < 0)
+		pr_err("Couldn't vote for soft JEITA FCC rc=%d\n", rc);
+}
+
 static irqreturn_t batt_warm_handler(int irq, void *_chip)
 {
 	struct smbchg_chip *chip = _chip;
@@ -6368,6 +6393,7 @@ static irqreturn_t batt_warm_handler(int irq, void *_chip)
 	smbchg_read(chip, &reg, chip->bat_if_base + RT_STS, 1);
 	chip->batt_warm = !!(reg & HOT_BAT_SOFT_BIT);
 	pr_smb(PR_INTERRUPT, "triggered: 0x%02x\n", reg);
+	smbchg_soft_jeita_fcc_update(chip);
 	smbchg_parallel_usb_check_ok(chip);
 	if (chip->batt_psy)
 		power_supply_changed(chip->batt_psy);
@@ -6384,6 +6410,7 @@ static irqreturn_t batt_cool_handler(int irq, void *_chip)
 	smbchg_read(chip, &reg, chip->bat_if_base + RT_STS, 1);
 	chip->batt_cool = !!(reg & COLD_BAT_SOFT_BIT);
 	pr_smb(PR_INTERRUPT, "triggered: 0x%02x\n", reg);
+	smbchg_soft_jeita_fcc_update(chip);
 	smbchg_parallel_usb_check_ok(chip);
 	if (chip->batt_psy)
 		power_supply_changed(chip->batt_psy);
@@ -6982,6 +7009,10 @@ static inline int get_bpd(const char *name)
 #define INPUT_MISSING_POLLER_EN_BIT	BIT(3)
 #define CHGR_CCMP_CFG			0xFA
 #define JEITA_TEMP_HARD_LIMIT_BIT	BIT(5)
+#define SOFT_JEITA_CURRENT_COMP_MASK	SMB_MASK(1, 0)
+#define OTG_ICFG			0xF3
+#define OTG_ILIMIT_MASK			SMB_MASK(1, 0)
+#define OTG_ILIMIT_750MA		0x02
 #define HVDCP_ADAPTER_SEL_MASK		SMB_MASK(5, 4)
 #define HVDCP_ADAPTER_SEL_9V_BIT	BIT(4)
 #define HVDCP_AUTH_ALG_EN_BIT		BIT(6)
@@ -7278,6 +7309,29 @@ static int smbchg_hw_init(struct smbchg_chip *chip)
 		if (rc < 0) {
 			dev_err(chip->dev,
 				"Couldn't set jeita temp hard limit rc = %d\n",
+				rc);
+			return rc;
+		}
+	}
+
+	/* the soft JEITA current limit is applied by smbchg_soft_jeita_fcc_update */
+	if (chip->soft_jeita_fcc_ma > 0) {
+		rc = smbchg_sec_masked_write(chip,
+			chip->chgr_base + CHGR_CCMP_CFG,
+			SOFT_JEITA_CURRENT_COMP_MASK, 0);
+		if (rc < 0) {
+			dev_err(chip->dev,
+				"Couldn't disable soft jeita current comp rc = %d\n",
+				rc);
+			return rc;
+		}
+	}
+
+	if (IS_ENABLED(CONFIG_MACH_KYOCERA)) {
+		rc = smbchg_sec_masked_write(chip, chip->otg_base + OTG_ICFG,
+			OTG_ILIMIT_MASK, OTG_ILIMIT_750MA);
+		if (rc < 0) {
+			dev_err(chip->dev, "Couldn't set otg ilimit rc = %d\n",
 				rc);
 			return rc;
 		}
@@ -7623,6 +7677,8 @@ static int smb_parse_dt(struct smbchg_chip *chip)
 	OF_PROP_READ(chip, chip->fastchg_current_comp, "fastchg-current-comp",
 			rc, 1);
 	OF_PROP_READ(chip, chip->float_voltage_comp, "float-voltage-comp",
+			rc, 1);
+	OF_PROP_READ(chip, chip->soft_jeita_fcc_ma, "soft-jeita-fcc-ma",
 			rc, 1);
 	if (chip->safety_time != -EINVAL &&
 		(chip->safety_time > chg_time[ARRAY_SIZE(chg_time) - 1])) {
