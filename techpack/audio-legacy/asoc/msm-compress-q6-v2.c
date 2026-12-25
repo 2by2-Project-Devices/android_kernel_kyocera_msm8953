@@ -1093,6 +1093,15 @@ static int msm_compr_send_media_format_block(struct snd_compr_stream *cstream,
 					sample_word_size,
 					ASM_LITTLE_ENDIAN,
 					DEFAULT_QF);
+		} else if (q6core_is_avs_2_7()) {
+			ret = q6asm_media_format_block_pcm_format_support_v3(
+					prtd->audio_client,
+					prtd->sample_rate,
+					prtd->num_channels,
+					bit_width, stream_id,
+					use_default_chmap,
+					chmap,
+					sample_word_size);
 		} else {
 			ret = q6asm_media_format_block_pcm_format_support_v4(
 					prtd->audio_client,
@@ -1452,6 +1461,11 @@ static int msm_compr_configure_dsp_for_playback
 				prtd->codec, bits_per_sample,
 				ac->stream_id,
 				prtd->gapless_state.use_dsp_gapless_mode);
+		else if (q6core_is_avs_2_7())
+			ret = q6asm_stream_open_write_v3(ac,
+				prtd->codec, bits_per_sample,
+				ac->stream_id,
+				prtd->gapless_state.use_dsp_gapless_mode);
 		else
 			ret = q6asm_stream_open_write_v4(ac,
 				prtd->codec, bits_per_sample,
@@ -1608,6 +1622,9 @@ static int msm_compr_configure_dsp_for_capture(struct snd_compr_stream *cstream)
 			ret = q6asm_open_read_v5(prtd->audio_client,
 					prtd->codec, bits_per_sample,
 					compress_ts, enc_cfg_id);
+		else if (!compress_ts && q6core_is_avs_2_7())
+			ret = q6asm_open_read_v3(prtd->audio_client,
+					prtd->codec, bits_per_sample);
 		else
 			ret = q6asm_open_read_v4(prtd->audio_client,
 					prtd->codec, bits_per_sample,
@@ -1689,6 +1706,11 @@ static int msm_compr_configure_dsp_for_capture(struct snd_compr_stream *cstream)
 					prtd->sample_rate, prtd->num_channels,
 					bits_per_sample, sample_word_size,
 					ASM_LITTLE_ENDIAN, DEFAULT_QF);
+		else if (q6core_is_avs_2_7())
+			ret = q6asm_enc_cfg_blk_pcm_format_support_v3(
+					prtd->audio_client,
+					prtd->sample_rate, prtd->num_channels,
+					bits_per_sample, sample_word_size);
 		else
 			ret = q6asm_enc_cfg_blk_pcm_format_support_v4(
 					prtd->audio_client,
@@ -2843,6 +2865,11 @@ static int msm_compr_trigger(struct snd_compr_stream *cstream, int cmd)
 					APRV2_IDS_SERVICE_ID_ADSP_ASM_V) >=
 					ADSP_ASM_API_VERSION_V2)
 			rc = q6asm_stream_open_write_v5(prtd->audio_client,
+				prtd->codec, bits_per_sample,
+				stream_id,
+				prtd->gapless_state.use_dsp_gapless_mode);
+		else if (q6core_is_avs_2_7())
+			rc = q6asm_stream_open_write_v3(prtd->audio_client,
 				prtd->codec, bits_per_sample,
 				stream_id,
 				prtd->gapless_state.use_dsp_gapless_mode);

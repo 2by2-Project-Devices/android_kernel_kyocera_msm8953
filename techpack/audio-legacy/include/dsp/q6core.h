@@ -16,6 +16,11 @@
 #define AVCS_API_VERSION_V5		5
 #define APRV2_IDS_SERVICE_ID_ADSP_CORE_V (0x3)
 
+/* Version query of the images without AVCS_CMD_GET_FWK_VERSION */
+#define AVCS_GET_VERSIONS			0x00012905
+#define AVCS_GET_VERSIONS_RSP			0x00012906
+#define AVCS_CMDRSP_Q6_ID_2_7			0x00040001
+
 bool q6core_is_adsp_ready(void);
 
 int avcs_core_query_timer_offset(int64_t *av_offset, int32_t clock_id);
@@ -33,6 +38,7 @@ int q6core_init_uevent_data(struct audio_uevent_data *uevent_data, char *name);
 void q6core_destroy_uevent_data(struct audio_uevent_data *uevent_data);
 int q6core_send_uevent(struct audio_uevent_data *uevent_data, char *name);
 int q6core_get_avcs_api_version_per_service(uint32_t service_id);
+bool q6core_is_avs_2_7(void);
 
 #define ADSP_CMD_SET_DTS_EAGLE_DATA_ID 0x00012919
 #define DTS_EAGLE_LICENSE_ID           0x00028346
