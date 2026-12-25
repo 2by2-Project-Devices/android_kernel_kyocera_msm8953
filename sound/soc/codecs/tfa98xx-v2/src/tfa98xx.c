@@ -116,12 +116,26 @@ static struct tfa98xx_rate rate_to_fssel[] = {
 	{ 48000, 8 },
 };
 
+/* Choose the TDM slot of each amplifier. Call with dsp_lock held. */
+static void tfa98xx_apply_speaker_swap(struct tfa98xx *tfa98xx)
+{
+	if (tfa98xx_dev_family(tfa98xx->handle) != 2)
+		return;
+
+	TFA_SET_BF(tfa98xx->handle, TDMRS, tfa98xx->speaker_swap ? 0 : 1);
+	TFA_SET_BF(tfa98xx->handle, TDMLS, tfa98xx->speaker_swap ? 1 : 0);
+}
+
 /* Wrapper for tfa start */
 static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx, int next_profile, int *vstep)
 {
 	enum tfa_error err;
 
 	err = tfa_start(next_profile, vstep);
+
+	/* A cold start brings the default slots back */
+	if (tfa98xx->speaker_swap)
+		tfa98xx_apply_speaker_swap(tfa98xx);
 
 	/* Check and update tap-detection state (in case of profile change) */
 	if(tfa98xx_dev_family(tfa98xx->handle) == 1) {
@@ -991,41 +1005,52 @@ static void tfa98xx_debug_remove(struct tfa98xx *tfa98xx)
 }
 #endif
 
-#ifdef CONFIG_KYOCERA_MSND
-int tfa98xx_get_speaker_swap(struct snd_kcontrol *kcontrol)
+static int tfa98xx_get_speaker_swap(struct snd_kcontrol *kcontrol,
+				    struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
 	struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
 
-	/* return 0 - [Left:Lch Right:Rch] */
-	/* return 1 - [Left:Rch Right:Lch] */
-	return TFA_GET_BF(tfa98xx->handle, TDMLS);
+	ucontrol->value.enumerated.item[0] = tfa98xx->speaker_swap;
+
+	return 0;
 }
 
-void tfa98xx_set_speaker_swap(struct snd_kcontrol *kcontrol, uint16_t value)
+static int tfa98xx_set_speaker_swap(struct snd_kcontrol *kcontrol,
+				    struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_codec *codec = snd_soc_kcontrol_codec(kcontrol);
 	struct tfa98xx *tfa98xx = snd_soc_codec_get_drvdata(codec);
+	unsigned int swap = ucontrol->value.enumerated.item[0];
+	int changed = 0;
 
-	switch (value) {
-	case 0:
-		/* Left:Lch Right:Rch */
-		pr_debug("set Left:Lch Right:Rch\n");
-		TFA_SET_BF(tfa98xx->handle, TDMRS, 1);
-		TFA_SET_BF(tfa98xx->handle, TDMLS, 0);
-		break;
-	case 1:
-		/* Left:Rch Right:Lch */
-		pr_debug("set Left:Rch Right:Lch\n");
-		TFA_SET_BF(tfa98xx->handle, TDMRS, 0);
-		TFA_SET_BF(tfa98xx->handle, TDMLS, 1);
-		break;
-	default:
-		pr_err("tfa98xx_set_speaker_swap() unknown param\n");
-		break;
+	if (swap > 1)
+		return -EINVAL;
+
+	mutex_lock(&tfa98xx->dsp_lock);
+	if (tfa98xx->speaker_swap != swap) {
+		tfa98xx->speaker_swap = swap;
+		/* Without the container, the next start applies the value */
+		if (tfa98xx->dsp_fw_state == TFA98XX_DSP_FW_OK)
+			tfa98xx_apply_speaker_swap(tfa98xx);
+		changed = 1;
 	}
+	mutex_unlock(&tfa98xx->dsp_lock);
+
+	return changed;
 }
-#endif
+
+static const char * const tfa98xx_speaker_swap_text[] = {
+	"DISABLE", "ENABLE"
+};
+
+static SOC_ENUM_SINGLE_EXT_DECL(tfa98xx_speaker_swap_enum,
+				tfa98xx_speaker_swap_text);
+
+static const struct snd_kcontrol_new tfa98xx_static_controls[] = {
+	SOC_ENUM_EXT("TFA SPEAKER Swap", tfa98xx_speaker_swap_enum,
+		     tfa98xx_get_speaker_swap, tfa98xx_set_speaker_swap),
+};
 
 static int tfa98xx_get_vstep(struct snd_kcontrol *kcontrol,
 			     struct snd_ctl_elem_value *ucontrol)
@@ -2606,7 +2631,7 @@ static int tfa98xx_startup(struct snd_pcm_substream *substream,
 	kfree((void*)basename);
 
 /* as QUALCOMM FAE suggested, we don't need call 'snd_pcm_hw_constraint_list' on QUALCOMM platform. */
-#ifdef CONFIG_ARCH_MSM
+#ifdef CONFIG_ARCH_QCOM
 	return 0;
 #else
 
@@ -2861,6 +2886,10 @@ static struct snd_soc_codec_driver soc_codec_dev_tfa98xx = {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3,16,0)
 	.get_regmap = tfa98xx_get_regmap,
 #endif
+	.component_driver = {
+		.controls = tfa98xx_static_controls,
+		.num_controls = ARRAY_SIZE(tfa98xx_static_controls),
+	},
 };
 
 
@@ -2962,6 +2991,13 @@ static void __tfa98xx_irq(struct tfa98xx *tfa98xx)
 static irqreturn_t tfa98xx_irq(int irq, void *data)
 {
 	struct tfa98xx *tfa98xx = data;
+
+	/*
+	 * The device family is not known before the container is loaded, and
+	 * there is no codec before the sound card is.
+	 */
+	if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK)
+		return IRQ_HANDLED;
 
 	if (tfa98xx_dev_family(tfa98xx->handle) == 2)
 		tfa98xx_irq_tfa2(tfa98xx);

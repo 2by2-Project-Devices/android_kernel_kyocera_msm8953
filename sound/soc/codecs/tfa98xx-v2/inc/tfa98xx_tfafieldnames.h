@@ -40,10 +40,8 @@ typedef struct TfaIrqName {
 #define TFA1_BF_SSLEFTE	 -1
 #define TFA1_BF_SWPROFIL 0x8045    /*!< profile save   */
 #define TFA1_BF_SWVSTEP  0x80a5    /*!< vstep save  */
-#ifdef CONFIG_KYOCERA_MSND
 #define TFA1_BF_TDMRS     -1
 #define TFA1_BF_TDMLS     -1
-#endif
 
 /* missing 'common' defs break the build but unused in TFA2 context */
 #define TFA2_BF_CFSM	-1

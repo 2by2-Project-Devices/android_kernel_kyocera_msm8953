@@ -121,6 +121,8 @@ struct tfa98xx {
 	unsigned int count_wait_for_source_state;
 	unsigned int count_noclk;
 	unsigned int flags;
+
+	bool speaker_swap;	/* left and right exchanged */
 };
 
 #if defined(CONFIG_TRACING) && defined(DEBUG)
