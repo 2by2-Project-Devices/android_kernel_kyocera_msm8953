@@ -369,6 +369,26 @@ config TOUCHSCREEN_CYPRESS_CYTTSP5_DEVICE_ACCESS_API
 
 	  If unsure, say N.
 
+config TOUCHSCREEN_CYTTSP5_KYT32
+	bool "Cypress TrueTouch Gen5 touchscreen of KYT32"
+	depends on MACH_KYOCERA_KYT32 && I2C_MSM_V2 && OF && FB
+	depends on !TOUCHSCREEN_CYPRESS_CYTTSP5
+	select FW_LOADER
+	help
+	  The touch controller of KYT32 runs KYOCERA firmware that the
+	  generic Parade driver does not know. Say Y here to build the
+	  driver KYOCERA ships for it.
+
+config TOUCHSCREEN_CYTTSP5_KYT33
+	bool "Parade TrueTouch Gen5 touchscreen of KYT33"
+	depends on MACH_KYOCERA_KYT33 && I2C && OF && FB
+	depends on !TOUCHSCREEN_CYPRESS_CYTTSP5 && !TOUCHSCREEN_CYTTSP5_KYT32
+	select FW_LOADER
+	help
+	  The power sequence and the firmware selection of KYT33 differ from
+	  the generic Parade driver. Say Y here to build the driver shipped
+	  for it.
+
 config TOUCHSCREEN_DA9034
 	tristate "Touchscreen support for Dialog Semiconductor DA9034"
 	depends on PMIC_DA903X
