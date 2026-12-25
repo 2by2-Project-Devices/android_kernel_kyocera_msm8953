@@ -3013,6 +3013,7 @@ irq_err:
 err_no_pinctrl:
 	i2c_msm_rsrcs_clk_teardown(ctrl);
 clk_err:
+	i2c_msm_clk_path_teardown(ctrl);
 	i2c_msm_rsrcs_mem_teardown(ctrl);
 mem_err:
 	dev_err(ctrl->dev, "error probe() failed with err:%d\n", ret);
