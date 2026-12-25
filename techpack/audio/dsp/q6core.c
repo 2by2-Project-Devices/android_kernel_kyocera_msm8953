@@ -73,6 +73,8 @@ struct q6core_str {
 	uint32_t mem_map_cal_handle;
 	int32_t adsp_status;
 	struct q6core_avcs_ver_info q6core_avcs_ver_info;
+	enum ver_query_status avs_ver_status;
+	uint32_t avs_ver;
 };
 
 static struct q6core_str q6core_lcl;
@@ -303,6 +305,13 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 			q6core_lcl.avcs_fwk_ver_resp_received = 1;
 			wake_up(&q6core_lcl.avcs_fwk_ver_req_wait);
 			break;
+		case AVCS_GET_VERSIONS:
+			pr_debug("%s: Cmd = AVCS_GET_VERSIONS status[%s]\n",
+				__func__, adsp_err_get_err_str(payload1[1]));
+			q6core_lcl.avs_ver_status = VER_QUERY_UNSUPPORTED;
+			q6core_lcl.avcs_fwk_ver_resp_received = 1;
+			wake_up(&q6core_lcl.avcs_fwk_ver_req_wait);
+			break;
 		default:
 			pr_err("%s: Invalid cmd rsp[0x%x][0x%x] opcode %d\n",
 					__func__,
@@ -378,6 +387,20 @@ static int32_t aprv2_core_fn_q(struct apr_client_data *data, void *priv)
 			q6core_lcl.q6core_avcs_ver_info.status =
 						VER_QUERY_SUPPORTED;
 		}
+		q6core_lcl.avcs_fwk_ver_resp_received = 1;
+		wake_up(&q6core_lcl.avcs_fwk_ver_req_wait);
+		break;
+	case AVCS_GET_VERSIONS_RSP:
+		if (data->payload_size < 4 * sizeof(uint32_t)) {
+			pr_err("%s: payload has invalid size %d\n",
+				__func__, data->payload_size);
+			return -EINVAL;
+		}
+		payload1 = data->payload;
+		q6core_lcl.avs_ver = payload1[3];
+		q6core_lcl.avs_ver_status = VER_QUERY_SUPPORTED;
+		pr_info("%s: AVS version id 0x%x\n", __func__,
+			q6core_lcl.avs_ver);
 		q6core_lcl.avcs_fwk_ver_resp_received = 1;
 		wake_up(&q6core_lcl.avcs_fwk_ver_req_wait);
 		break;
@@ -668,6 +691,67 @@ int q6core_get_avcs_api_version_per_service(uint32_t service_id)
         return -EINVAL;
 }
 EXPORT_SYMBOL(q6core_get_avcs_api_version_per_service);
+
+static void q6core_send_get_avs_version_cmd(void)
+{
+	struct {
+		struct apr_hdr hdr;
+		uint32_t id;
+	} __packed cmd;
+	int ret;
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.hdr.hdr_field =
+		APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD, APR_HDR_LEN(APR_HDR_SIZE),
+			      APR_PKT_VER);
+	cmd.hdr.pkt_size = sizeof(cmd);
+	cmd.hdr.opcode = AVCS_GET_VERSIONS;
+
+	q6core_lcl.avcs_fwk_ver_resp_received = 0;
+
+	ret = apr_send_pkt(q6core_lcl.core_handle_q, (uint32_t *) &cmd);
+	if (ret < 0) {
+		pr_err("%s: failed to send apr packet, ret=%d\n", __func__,
+		       ret);
+		return;
+	}
+
+	ret = wait_event_timeout(q6core_lcl.avcs_fwk_ver_req_wait,
+				 (q6core_lcl.avcs_fwk_ver_resp_received == 1),
+				 msecs_to_jiffies(TIMEOUT_MS));
+	if (!ret)
+		pr_err("%s: wait_event timeout for the AVS version\n",
+		       __func__);
+}
+
+/**
+ * q6core_is_avs_2_7 -
+ *       to check for an ADSP image with AVS 2.7
+ *
+ * These images do not know AVCS_CMD_GET_FWK_VERSION, and the latest PCM media
+ * format they support is ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V3.
+ *
+ * Returns true if the ADSP runs AVS 2.7
+ */
+bool q6core_is_avs_2_7(void)
+{
+	bool ret;
+
+	q6core_get_avcs_fwk_version();
+	if (q6core_lcl.q6core_avcs_ver_info.status != VER_QUERY_UNSUPPORTED)
+		return false;
+
+	mutex_lock(&(q6core_lcl.ver_lock));
+	if (q6core_lcl.avs_ver_status == VER_QUERY_UNATTEMPTED &&
+	    q6core_is_adsp_ready())
+		q6core_send_get_avs_version_cmd();
+	ret = q6core_lcl.avs_ver_status == VER_QUERY_SUPPORTED &&
+	      q6core_lcl.avs_ver == AVCS_CMDRSP_Q6_ID_2_7;
+	mutex_unlock(&(q6core_lcl.ver_lock));
+
+	return ret;
+}
+EXPORT_SYMBOL(q6core_is_avs_2_7);
 
 /**
  * core_set_license -
