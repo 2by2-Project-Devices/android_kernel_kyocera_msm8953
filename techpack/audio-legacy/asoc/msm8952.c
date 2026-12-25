@@ -22,6 +22,7 @@
 #include "msm-pcm-routing-v2.h"
 #include <asoc/msm-cdc-pinctrl.h>
 #include "msm8952.h"
+#include "msm8952-kyocera.h"
 #include "msm-pcm-voice-v2.h"
 #if IS_ENABLED(CONFIG_MACH_XIAOMI_MSM8937)
 #include <xiaomi-msm8937/mach.h>
@@ -1828,6 +1829,8 @@ static void *def_msm8952_wcd_mbhc_cal(void)
 	}
 #endif
 
+	msm8952_kyocera_mbhc_cal(msm8952_wcd_cal);
+
 	return msm8952_wcd_cal;
 }
 
@@ -1878,6 +1881,10 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
 	snd_soc_dapm_ignore_suspend(dapm, "WSA_SPK OUT");
 	snd_soc_dapm_ignore_suspend(dapm, "LINEOUT");
 	snd_soc_dapm_ignore_suspend(dapm, "Ext Spk");
+
+	ret = msm8952_kyocera_add_widgets(dapm);
+	if (ret)
+		return ret;
 
 	snd_soc_dapm_sync(dapm);
 
@@ -3579,6 +3586,10 @@ parse_mclk_freq:
 		id = DEFAULT_MCLK_RATE;
 	}
 	pdata->mclk_freq = id;
+
+	ret = msm8952_kyocera_probe(pdev, &mbhc_cfg);
+	if (ret)
+		goto err;
 
 	/*reading the gpio configurations from dtsi file*/
 	num_strings = of_property_count_strings(pdev->dev.of_node,
