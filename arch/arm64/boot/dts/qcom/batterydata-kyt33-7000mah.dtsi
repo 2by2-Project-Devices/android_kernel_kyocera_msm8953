@@ -1,0 +1,63 @@
+/*
+* This software is contributed or developed by KYOCERA Corporation.
+* (C) 2018 KYOCERA Corporation
+*/
+/* Copyright (c) 2014-2015, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+qcom,oem {
+	qcom,max-voltage-uv = <4300000>;
+	qcom,nom-batt-capacity-mah = <7000>;
+	qcom,batt-id-kohm = <100>;
+	qcom,battery-beta = <3950>;
+	qcom,battery-type = "oem";
+	qcom,chg-rslow-comp-c1 = <2561525>;
+	qcom,chg-rslow-comp-c2 = <3473342>;
+	qcom,chg-rs-to-rslow = <492860>;
+	qcom,chg-rslow-comp-thr = <0xA3>;
+	qcom,checksum = <0xA71E>;
+	qcom,gui-version = "PMI8950GUI - 2.0.0.16";
+	qcom,fg-profile-data = [
+		 C9 83 D4 76
+		 C5 7A 7B 6F
+		 37 83 BF 73
+		 5B 84 8D 80
+		 1B 82 02 9A
+		 04 BD C2 C9
+		 78 12 13 88
+		 2E 7E 51 81
+		 58 77 36 83
+		 0A 79 E6 85
+		 A5 81 27 82
+		 E2 9A D3 BE
+		 AC D0 80 0F
+		 AF 1A 1B 59
+		 88 6D 52 F8
+		 7C 36 0F 45
+		 FE 3A 00 00
+		 C9 4D 6E 32
+		 F9 48 00 00
+		 00 00 00 00
+		 00 00 00 00
+		 77 6A 30 69
+		 B7 83 13 99
+		 FE 7E 6B 78
+		 7A 7E B7 78
+		 D1 7D DE 72
+		 01 25 61 A3
+		 32 E2 53 6C
+		 54 A0 71 0C
+		 28 00 FF 36
+		 F0 11 30 03
+		 00 00 00 0C
+	];
+};

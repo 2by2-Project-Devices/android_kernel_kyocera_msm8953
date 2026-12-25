@@ -1,0 +1,592 @@
+/*
+ * KYOCERA KYT33 board: MSM8953 with PM8953 and PMI8950
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "pmi8950.dtsi"
+#include "msm8953-pmi8950.dtsi"
+#include "msm8953-kyt33-pinctrl.dtsi"
+#include "msm8953-mdss-panels.dtsi"
+#include "dsi-panel-topkeen-1200p-video.dtsi"
+#include "dsi-panel-kingdisplay-1200p-video.dtsi"
+
+/* The partitions come from the fstab in the ramdisk */
+/delete-node/ &firmware;
+
+/* There is no WCD9335 codec and none of its supplies */
+/delete-node/ &ext_codec;
+/delete-node/ &wcd9335;
+/delete-node/ &eldo2_8953;
+
+/* No WSA881x amplifier either. Its pins drive the LEDs and other GPIOs. */
+/delete-node/ &wsa881x_i2c_f;
+/delete-node/ &wsa881x_i2c_45;
+/delete-node/ &wsa881x_analog_vi_gpio;
+/delete-node/ &wsa881x_analog_clk_gpio;
+/delete-node/ &wsa881x_analog_reset_gpio;
+
+/* The pins of these are the LEDs, a key and other GPIOs */
+/delete-node/ &cdc_quin_mi2s_gpios;
+/delete-node/ &cdc_us_euro_sw;
+/delete-node/ &cdc_comp_gpios;
+
+/* No HDMI bridge. PM8953 GPIO 5 is an input for the USB connector. */
+/delete-node/ &adv_vreg;
+
+/* MPP4 drives the backlight */
+/delete-node/ &cas_therm_default;
+
+&secure_mem {
+	size = <0 0x0e000000>;
+};
+
+&qseecom_mem {
+	size = <0 0x1400000>;
+};
+
+/ {
+	reserved-memory {
+		/*
+		 * Not RAM for Linux. The bootloader and the vendor kernels
+		 * keep reset flags and logs here.
+		 */
+		kc_mem: kc_region@0 {
+			compatible = "removed-dma-pool";
+			no-map;
+			reg = <0x0 0xffa00000 0x0 0x600000>;
+		};
+	};
+};
+
+&soc {
+	qcom,msm-imem@8600000 {
+		/delete-node/ dload_type@1c;
+
+		dload_type@18 {
+			compatible = "qcom,msm-imem-dload-type";
+			reg = <0x18 4>;
+		};
+	};
+
+	/*
+	 * Inside kc_mem. The console zone has the address, size and ECC of the
+	 * one in the msm-3.18 kernel, so that either kernel can show the last
+	 * log of the other. A record-size would move it.
+	 */
+	ramoops@ffc00400 {
+		compatible = "ramoops";
+		reg = <0xffc00400 0xc0000>;
+		console-size = <0x80000>;
+		pmsg-size = <0x40000>;
+		ecc-size = <16>;
+	};
+
+	gpio_keys {
+		compatible = "gpio-keys";
+		input-name = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_key_active>;
+
+		custom_key {
+			label = "custom_key";
+			gpios = <&tlmm 63 0x1>;
+			linux,input-type = <1>;
+			linux,code = <579>;
+			debounce-interval = <40>;
+			gpio-key,wakeup;
+		};
+
+		vol_down {
+			label = "volume_down";
+			gpios = <&tlmm 85 0x1>;
+			linux,input-type = <1>;
+			linux,code = <114>;
+			debounce-interval = <40>;
+			gpio-key,wakeup;
+		};
+	};
+
+	tricolor-leds {
+		compatible = "tricolor-leds";
+
+		tricolor {
+			label = "tricolor";
+			linux,name = "ledinfo";
+			device-name = "leds-ledlight";
+			kc,rled-gpio = <&tlmm 92 0>;
+			kc,gled-gpio = <&tlmm 94 0>;
+			kc,bled-gpio = <&tlmm 95 0>;
+			use-mdm-led;
+		};
+	};
+};
+
+&blsp1_uart0 {
+	status = "ok";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart_console_active>;
+};
+
+&sdhc_1 {
+	/* device core power supply */
+	vdd-supply = <&pm8953_l8>;
+	qcom,vdd-voltage-level = <2900000 2900000>;
+	qcom,vdd-current-level = <200 570000>;
+
+	/* device communication power supply */
+	vdd-io-supply = <&pm8953_l5>;
+	qcom,vdd-io-always-on;
+	qcom,vdd-io-lpm-sup;
+	qcom,vdd-io-voltage-level = <1800000 1800000>;
+	qcom,vdd-io-current-level = <200 325000>;
+
+	pinctrl-names = "active", "sleep";
+	pinctrl-0 = <&sdc1_clk_on &sdc1_cmd_on &sdc1_data_on &sdc1_rclk_on>;
+	pinctrl-1 = <&sdc1_clk_off &sdc1_cmd_off &sdc1_data_off &sdc1_rclk_off>;
+
+	qcom,clk-rates = <400000 20000000 25000000 50000000 100000000 192000000
+								384000000>;
+	qcom,nonremovable;
+	qcom,bus-speed-mode = "HS400_1p8v", "HS200_1p8v", "DDR_1p8v";
+
+	status = "ok";
+};
+
+&sdhc_2 {
+	/* device core power supply */
+	vdd-supply = <&pm8953_l11>;
+	qcom,vdd-voltage-level = <2950000 2950000>;
+	qcom,vdd-current-level = <15000 800000>;
+
+	/* device communication power supply */
+	vdd-io-supply = <&pm8953_l12>;
+	qcom,vdd-io-voltage-level = <1800000 2950000>;
+	qcom,vdd-io-current-level = <200 22000>;
+
+	pinctrl-names = "active", "sleep";
+	pinctrl-0 = <&sdc2_clk_on &sdc2_cmd_on &sdc2_data_on &sdc2_cd_on>;
+	pinctrl-1 = <&sdc2_clk_off &sdc2_cmd_off &sdc2_data_off &sdc2_cd_off>;
+
+	/* The switch opens when a card is in */
+	cd-gpios = <&tlmm 133 0x0>;
+
+	qcom,clk-rates = <400000 20000000 25000000 50000000 100000000
+								200000000>;
+	qcom,bus-speed-mode = "SDR12", "SDR25", "SDR50", "DDR50", "SDR104";
+
+	status = "ok";
+};
+
+&qusb_phy {
+	qcom,qusb-phy-init-seq = <0xf8 0x80
+				0x50 0x84
+				0x83 0x88
+				0x17 0x8c
+				0x14 0x9c
+				0x30 0x08
+				0x79 0x0c
+				0x21 0x10
+				0x00 0x90
+				0x9f 0x1c
+				0x00 0x18>;
+};
+
+&pm8953_typec {
+	pinctrl-names = "default";
+	pinctrl-0 = <&typec_ssmux_config>;
+	qcom,role-reversal-supported;
+};
+
+/* Its pins switch the display supply and reset the TV tuner */
+&i2c_2 {
+	status = "disabled";
+};
+
+&i2c_3 {
+	status = "ok";
+
+	tsc@24 {
+		compatible = "cy,cyttsp5_i2c_adapter";
+		reg = <0x24>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <65 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "pmx_ts_active", "pmx_ts_suspend";
+		pinctrl-0 = <&ts_en_active &ts_int_active &ts_reset_active>;
+		pinctrl-1 = <&ts_en_suspend &ts_int_suspend &ts_reset_suspend>;
+		cy,adapter_id = "cyttsp5_i2c_adapter";
+
+		cy,core {
+			cy,name = "cyttsp5_core";
+			cy,irq_gpio = <&tlmm 65 0x2002>;
+			cy,rst_gpio = <&tlmm 64 0x00>;
+			cy,tp_en = <&tlmm 9 0x00>;
+			cy,hid_desc_register = <1>;
+			/* CY_CORE_FLAG_RESTORE_PARAMETERS */
+			cy,flags = <4>;
+			cy,easy_wakeup_gesture = <1>;
+
+			cy,mt {
+				cy,name = "cyttsp5_mt";
+				cy,inp_dev_name = "cyttsp5_mt";
+				cy,flags = <0>;
+				/* code, min, max, fuzz, flat */
+				cy,abs =
+					<0x35 0 880 0 0
+					 0x36 0 1280 0 0
+					 0x3a 0 255 0 0
+					 0xffff 0 255 0 0
+					 0x39 0 15 0 0
+					 0x30 0 255 0 0
+					 0x31 0 255 0 0
+					 0x34 0xffffff81 127 0 0
+					 0x37 0 1 0 0
+					 0x19 0 255 0 0>;
+				cy,vkeys_x = <720>;
+				cy,vkeys_y = <1280>;
+				/* code, center x, center y, width, height */
+				cy,virtual_keys =
+					<158 1360 90 160 180
+					 139 1360 270 160 180
+					 172 1360 450 160 180
+					 217 1360 630 160 180>;
+			};
+		};
+	};
+};
+
+&int_codec {
+	qcom,msm-mbhc-hphl-swh = <1>;
+	qcom,msm-micbias2-ext-cap;
+
+	qcom,audio-routing =
+			"RX_BIAS", "MCLK",
+			"SPK_RX_BIAS", "MCLK",
+			"INT_LDO_H", "MCLK",
+			"RX_I2S_CLK", "MCLK",
+			"TX_I2S_CLK", "MCLK",
+			"MIC BIAS External", "Handset Mic",
+			"MIC BIAS External2", "Headset Mic",
+			"MIC BIAS External", "Secondary Mic",
+			"AMIC1", "MIC BIAS External",
+			"AMIC2", "MIC BIAS External2",
+			"AMIC3", "MIC BIAS External",
+			"ADC1_IN", "ADC1_OUT",
+			"ADC2_IN", "ADC2_OUT",
+			"ADC3_IN", "ADC3_OUT",
+			"PDM_IN_RX1", "PDM_OUT_RX1",
+			"PDM_IN_RX2", "PDM_OUT_RX2",
+			"PDM_IN_RX3", "PDM_OUT_RX3";
+
+	/delete-property/ qcom,cdc-us-euro-gpios;
+	/delete-property/ qcom,cdc-us-eu-gpios;
+	/delete-property/ qcom,cdc-comp-gpios;
+	/delete-property/ qcom,quin-mi2s-gpios;
+	/delete-property/ asoc-wsa-codec-names;
+	/delete-property/ asoc-wsa-codec-prefixes;
+	/delete-property/ msm-vdd-wsa-switch-supply;
+	/delete-property/ qcom,msm-vdd-wsa-switch-voltage;
+	/delete-property/ qcom,msm-vdd-wsa-switch-current;
+};
+
+&mdss_mdp {
+	qcom,mdss-pref-prim-intf = "dsi";
+};
+
+&mdss_dsi {
+	hw-config = "single_dsi";
+};
+
+&mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&dsi_topkeen_1200_vid>;
+	/delete-property/ vdd-supply;
+	pinctrl-names = "mdss_default", "mdss_sleep";
+	pinctrl-0 = <&mdss_mipi_3v3_default &mdss_dsi_active>;
+	pinctrl-1 = <&mdss_mipi_3v3_suspend &mdss_dsi_suspend
+			&mdss_lcd_en_bklt_suspend &nc_gpio_config>;
+	qcom,platform-reset-gpio = <&tlmm 61 0>;
+	qcom,platform-bklight-en-gpio = <&tlmm 20 0>;
+	qcom,mipi_en_3v3 = <&tlmm 6 0>;
+};
+
+&mdss_dsi1 {
+	status = "disabled";
+};
+
+&mdss_dsi0_pll {
+	/delete-property/ qcom,dsi-pll-ssc-en;
+	/delete-property/ qcom,dsi-pll-ssc-mode;
+};
+
+&lab_regulator {
+	/delete-property/ qcom,qpnp-lab-use-default-voltage;
+	qcom,qpnp-lab-init-lcd-voltage = <5700000>;
+};
+
+&ibb_regulator {
+	/delete-property/ qcom,qpnp-ibb-use-default-voltage;
+	qcom,qpnp-ibb-init-lcd-voltage = <5700000>;
+};
+
+/* The backlight does not use this one, see pwm@bc00 */
+&wled {
+	linux,name = "lcd-backlight";
+};
+
+&vendor {
+	kyt33_batterydata: qcom,battery-data {
+		qcom,batt-id-range-pct = <15>;
+		#include "batterydata-kyt33-7000mah.dtsi"
+	};
+};
+
+&qpnp_fg {
+	qcom,battery-data = <&kyt33_batterydata>;
+	qcom,resume-soc = <80>;
+	qcom,fg-iterm-ma = <300>;
+	qcom,fg-chg-iterm-ma = <300>;
+	qcom,fg-cc-cv-threshold-mv = <4290>;
+	qcom,fg-cutoff-voltage-mv = <3400>;
+	qcom,fg-delta-soc = <1>;
+	qcom,vbat-estimate-diff-mv = <150>;
+	qcom,thermal-coefficients = [10 86 cb 4a 03 36];
+
+	qcom,cold-bat-decidegc = <0>;
+	qcom,cool-bat-decidegc = <100>;
+	qcom,warm-bat-decidegc = <450>;
+	qcom,hot-bat-decidegc = <530>;
+	qcom,cold-hot-jeita-hysteresis = <30 20>;
+
+	qcom,capacity-learning-feedback;
+	qcom,cl-max-increment-deciperc = <5>;
+	qcom,cl-max-decrement-deciperc = <5>;
+	qcom,cl-max-start-capacity = <40>;
+	qcom,cl-min-temp-decidegc = <100>;
+	qcom,cl-max-temp-decidegc = <450>;
+
+	qcom,fg-control-slope-limiter;
+	qcom,fg-slope-limit-temp-threshold = <5>;
+	qcom,fg-slope-limit-low-temp-chg = <45>;
+	qcom,fg-slope-limit-low-temp-dischg = <45>;
+	qcom,fg-slope-limit-high-temp-chg = <3>;
+	qcom,fg-slope-limit-high-temp-dischg = <3>;
+};
+
+&qpnp_smbcharger {
+	qcom,battery-data = <&kyt33_batterydata>;
+	qcom,charge-unknown-battery;
+
+	qcom,float-voltage-mv = <4300>;
+	qcom,float-voltage-comp = <10>;
+	qcom,iterm-ma = <300>;
+	qcom,fastchg-current-ma = <2000>;
+	/* Battery currents */
+	qcom,thermal-mitigation = <2000 1800 1600 1400 1200 1000 700 550 400
+					300 0>;
+	qcom,bmd-algo-disabled;
+	qcom,bmd-pin-src = "bpd_none";
+};
+
+&flash_led {
+	pinctrl-names = "flash_led_enable", "flash_led_disable";
+	pinctrl-0 = <&main_flash_default>;
+	pinctrl-1 = <&main_flash_default>;
+	qcom,follow-otst2-rb-disabled;
+};
+
+&pmi8950_flash0 {
+	qcom,current = <400>;
+};
+
+&pmi8950_flash1 {
+	qcom,current = <400>;
+};
+
+&pmi8950_torch0 {
+	qcom,current = <60>;
+};
+
+&pmi8950_torch1 {
+	qcom,current = <60>;
+};
+
+&pmi_haptic {
+	qcom,actuator-type = <1>;	/* ERM */
+	qcom,vmax-mv = <3000>;
+	qcom,brake-pattern = <0x3 0x2 0x1 0x0>;
+};
+
+&spmi_bus {
+	qcom,pm8953@0 {
+		qcom,power-on@800 {
+			qcom,s3-debounce = <32>;
+			qcom,s3-src = "kpdpwr-and-resin";
+			/* The reason is passed in IMEM */
+			/delete-property/ qcom,store-hard-reset-reason;
+
+			qcom,pon_1 {
+				qcom,support-reset = <0>;
+				qcom,s1-timer = <10256>;
+				qcom,s2-timer = <250>;
+				qcom,s2-type = <8>;
+			};
+
+			/* The volume up key is on RESIN */
+			qcom,pon_2 {
+				linux,code = <115>;
+			};
+
+			/* Hard reset on power + volume up */
+			qcom,pon_3 {
+				qcom,pon-type = <3>;
+				qcom,pull-up = <1>;
+				qcom,support-reset = <1>;
+				qcom,s1-timer = <10256>;
+				qcom,s2-timer = <250>;
+				qcom,s2-type = <8>;
+			};
+		};
+	};
+};
+
+/*
+ * The backlight PWM goes over DTEST2 to MPP4. A client with a pinctrl state on
+ * the MPP would probe after the display driver asks for the PWM.
+ */
+&pm8953_mpps {
+	pinctrl-names = "default";
+	pinctrl-0 = <&lcd_bklt_pwm_default>;
+
+	lcd_bklt_pwm {
+		lcd_bklt_pwm_default: lcd_bklt_pwm_default {
+			pins = "mpp4";
+			function = "digital";
+			input-disable;
+			output-low;	/* not inverted */
+			qcom,dtest = <2>;
+			bias-pull-up = <10000>;
+			power-source = <3>;
+		};
+	};
+};
+
+&pm8953_1 {
+	/* The driver of this node cannot output to DTEST */
+	/delete-node/ qcom,pwms@bc00;
+
+	pm8953_pwm: pwm@bc00 {
+		compatible = "qcom,qpnp-pwm";
+		reg = <0xbc00 0x100>;
+		reg-names = "qpnp-lpg-channel-base";
+		#pwm-cells = <2>;
+		qcom,channel-id = <0>;
+		qcom,channel-owner = "lcd-bklt";
+		qcom,supported-sizes = <6>, <9>;
+		qcom,period = <20>;
+		qcom,mode-select = <0>;
+		qcom,dtest-line = <2>;
+		qcom,dtest-output = <2>;
+
+		qcom,pwm {
+			label = "pwm";
+			qcom,duty = <20>;
+		};
+	};
+};
+
+&pmi8950_mpps {
+	camera_therm {
+		camera_therm_default: camera_therm_default {
+			pins = "mpp1";
+			function = "analog";
+			input-enable;
+			qcom,amux-route = <0>;	/* AMUX5 */
+		};
+	};
+};
+
+&pm8953_vadc {
+	hkadc_ldo-supply = <&pm8953_l16>;
+	pinctrl-0 = <&pa_therm1_default>;
+
+	/delete-node/ chan@13;
+
+	chan@11 {
+		label = "led_therm";
+		qcom,scale-function = <27>;
+		qcom,vadc-thermal-node;
+	};
+};
+
+&pmi8950_vadc {
+	hkadc_ldo-supply = <&pm8953_l16>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&camera_therm_default>;
+
+	chan@10 {
+		label = "camera_therm";
+		reg = <0x10>;
+		qcom,decimation = <0>;
+		qcom,pre-div-channel-scaling = <0>;
+		qcom,calibration-type = "ratiometric";
+		qcom,scale-function = <27>;
+		qcom,hw-settle-time = <2>;
+		qcom,fast-avg-setup = <0>;
+		qcom,vadc-thermal-node;
+	};
+};
+
+&thermal_zones {
+	/delete-node/ case-therm-adc;
+	/delete-node/ case-therm-step;
+
+	led-therm-adc {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pm8953_vadc 0x11>;
+		thermal-governor = "user_space";
+
+		trips {
+			active-config0 {
+				temperature = <65000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+
+	camera-therm-adc {
+		polling-delay-passive = <0>;
+		polling-delay = <0>;
+		thermal-sensors = <&pmi8950_vadc 0x10>;
+		thermal-governor = "user_space";
+
+		trips {
+			active-config0 {
+				temperature = <65000>;
+				hysteresis = <1000>;
+				type = "passive";
+			};
+		};
+	};
+};
+
+&pm8953_l17 {
+	regulator-min-microvolt = <1800000>;
+	regulator-max-microvolt = <1800000>;
+	qcom,init-voltage = <1800000>;
+};
+
+&pm8953_l23 {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
+	qcom,init-voltage = <1200000>;
+};
