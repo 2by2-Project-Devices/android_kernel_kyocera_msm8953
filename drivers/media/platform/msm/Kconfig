@@ -51,6 +51,8 @@ if MSMB_CAMERA
 source "drivers/media/platform/msm/camera_v2/Kconfig"
 endif # MSMB_CAMERA
 
+source "techpack/camera-legacy/Kconfig"
+
 menuconfig SPECTRA2_CAMERA
    bool "Qualcomm Technologies, Inc. Spectra camera and video capture support"
     depends on SPECTRA_CAMERA

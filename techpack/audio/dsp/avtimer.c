@@ -330,6 +330,12 @@ int avcs_core_query_timer(uint64_t *avtimer_tick)
 EXPORT_SYMBOL(avcs_core_query_timer);
 
 #if IS_ENABLED(CONFIG_MSM_AVTIMER)
+#if IS_ENABLED(CONFIG_MSMB_CAMERA_LEGACY)
+/* techpack/camera-legacy is built instead of camera_v2 */
+void legacy_msm_isp_set_avtimer_fptr(struct avtimer_fptr_t avtimer_func);
+#define msm_isp_set_avtimer_fptr legacy_msm_isp_set_avtimer_fptr
+#endif
+
 static void avcs_set_isp_fptr(bool enable)
 {
 	struct avtimer_fptr_t av_fptr;
