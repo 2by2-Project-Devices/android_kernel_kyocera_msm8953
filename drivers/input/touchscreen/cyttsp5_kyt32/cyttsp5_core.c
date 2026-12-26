@@ -874,6 +874,19 @@ static int cyttsp5_hid_send_output_(struct cyttsp5_core_data *cd,
 	return rc;
 }
 
+/*
+ * The GPIO controller drops an edge that arrives while its interrupt is
+ * disabled. The touch controller holds the line low until its report has been
+ * read, so pick up a report that is already waiting.
+ */
+static void cyttsp5_enable_irq(struct cyttsp5_core_data *cd)
+{
+	enable_irq(cd->irq);
+
+	if (cd->cpdata->irq_stat && !cd->cpdata->irq_stat(cd->cpdata, cd->dev))
+		irq_wake_thread(cd->irq, cd);
+}
+
 static int cyttsp5_hid_send_output_and_wait_(struct cyttsp5_core_data *cd,
 		struct cyttsp5_hid_output *hid_output)
 {
@@ -905,7 +918,7 @@ static int cyttsp5_hid_send_output_and_wait_(struct cyttsp5_core_data *cd,
 			msleep(CY_CORE_LAUNCH_APP_WAITE_UPDATE);
 		else
 			msleep(CY_CORE_LAUNCH_APP_WAITE_DEFAULT);
-		enable_irq(cd->irq);
+		cyttsp5_enable_irq(cd);
 	}
 
 	t = wait_event_timeout(cd->wait_q, (cd->hid_cmd_state == 0),
@@ -4094,7 +4107,7 @@ static int cyttsp5_reset_and_wait(struct cyttsp5_core_data *cd)
 		goto error;
 
 	if (!cd->irq_enabled) {
-		enable_irq(cd->irq);
+		cyttsp5_enable_irq(cd);
 		cd->irq_enabled = true;
 		enable_irq_wake(cd->irq);
 	}
@@ -4320,7 +4333,7 @@ static int cyttsp5_core_poweron_device_(struct cyttsp5_core_data *cd)
 
 	if (!cd->irq_enabled) {
 		cd->irq_enabled = true;
-		enable_irq(cd->irq);
+		cyttsp5_enable_irq(cd);
 	}
 
 	rc = _fast_startup(cd);
@@ -4876,7 +4889,7 @@ static ssize_t cyttsp5_drv_irq_store(struct device *dev,
 		if (cd->irq_enabled == false) {
 			cd->irq_enabled = true;
 			/* Enable IRQ */
-			enable_irq(cd->irq);
+			cyttsp5_enable_irq(cd);
 			dev_info(dev, "%s: Driver IRQ now enabled\n",
 				__func__);
 		} else
@@ -5562,7 +5575,7 @@ static int cyttsp5_normal_and_resume(struct cyttsp5_core_data *cd)
 
 	if(!cd->easy_wakeup_gesture){
 		if (!cd->irq_enabled) {
-			enable_irq(cd->irq);
+			cyttsp5_enable_irq(cd);
 			cd->irq_enabled = true;
 		}
 		enable_irq_wake(cd->irq);
