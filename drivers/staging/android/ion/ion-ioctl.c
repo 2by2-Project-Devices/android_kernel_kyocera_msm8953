@@ -23,6 +23,7 @@ union ion_ioctl_arg {
 	struct ion_fd_data fd;
 	struct ion_old_allocation_data old_allocation;
 	struct ion_handle_data handle;
+	struct ion_custom_data custom;
 #endif
 };
 
@@ -54,6 +55,51 @@ static unsigned int ion_ioctl_dir(unsigned int cmd)
 		return _IOC_DIR(cmd);
 	}
 }
+
+#ifdef CONFIG_ION_LEGACY
+int ion_legacy_cache_op(unsigned int cmd, int handle, int fd)
+{
+	struct dma_buf *dmabuf;
+	int ret = 0;
+
+	/* Handles are file descriptors, see ION_OLD_IOC_ALLOC */
+	dmabuf = dma_buf_get(handle > 0 ? handle : fd);
+	if (IS_ERR(dmabuf))
+		return PTR_ERR(dmabuf);
+
+	/*
+	 * Clean before invalidating. The other way around, which is what a
+	 * regular begin and end of a CPU access does, would discard the data
+	 * that userspace asks to write back.
+	 */
+	if (cmd != ION_IOC_INV_CACHES)
+		ret = dma_buf_end_cpu_access(dmabuf, DMA_TO_DEVICE);
+	if (!ret && cmd != ION_IOC_CLEAN_CACHES)
+		ret = dma_buf_begin_cpu_access(dmabuf, DMA_FROM_DEVICE);
+
+	dma_buf_put(dmabuf);
+
+	return ret;
+}
+
+static int ion_legacy_custom_ioctl(struct ion_custom_data *custom)
+{
+	struct ion_flush_data flush;
+
+	switch (custom->cmd) {
+	case ION_IOC_CLEAN_CACHES:
+	case ION_IOC_INV_CACHES:
+	case ION_IOC_CLEAN_INV_CACHES:
+		if (copy_from_user(&flush, (void __user *)custom->arg,
+				   sizeof(flush)))
+			return -EFAULT;
+
+		return ion_legacy_cache_op(custom->cmd, flush.handle, flush.fd);
+	default:
+		return -ENOTTY;
+	}
+}
+#endif
 
 long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
@@ -161,6 +207,9 @@ long ion_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		break;
 	case ION_IOC_IMPORT:
 		data.fd.handle = data.fd.fd;
+		break;
+	case ION_IOC_CUSTOM:
+		ret = ion_legacy_custom_ioctl(&data.custom);
 		break;
 #endif
 	default:
