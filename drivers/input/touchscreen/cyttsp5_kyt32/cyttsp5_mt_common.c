@@ -42,7 +42,7 @@
 #define MT_PARAM_FLAT(md, sig_ost) PARAM_FLAT(md->pdata->frmwrk, sig_ost)
 
 #include <linux/pm_wakeup.h>
-static struct wakeup_source touchpanel_wake_lock;
+static struct wakeup_source *touchpanel_wake_lock;
 
 static struct cyttsp5_core_commands *cmd;
 
@@ -428,7 +428,7 @@ static int cyttsp5_mt_attention(struct device *dev)
 
 	/* core handles handshake */
 	mutex_lock(&md->mt_lock);
-	__pm_wakeup_event(&touchpanel_wake_lock, 2000); 
+	__pm_wakeup_event(touchpanel_wake_lock, 2000); 
 
 	temp_check_finger = md->check_finger_touch;
 	temp_check_large = md->check_large_touch;
@@ -463,7 +463,7 @@ static int cyttsp5_mt_wake_attention(struct device *dev)
 	dev_dbg(cd->dev, "%s is called\n",__func__);
 
 	mutex_lock(&md->mt_lock);
-	__pm_wakeup_event(&touchpanel_wake_lock, 2000); 
+	__pm_wakeup_event(touchpanel_wake_lock, 2000); 
 /*	cyttsp5_mt_send_dummy_event(md); */
 	input_report_key(md->input, BTN_EASYWAKE_UP, 1);
 	input_sync(md->input);
@@ -775,7 +775,7 @@ int cyttsp5_mt_probe(struct device *dev)
 			CYTTSP5_MT_NAME, cyttsp5_setup_input_attention, 0);
 	}
 
-	wakeup_source_init(&touchpanel_wake_lock, dev_name(dev));
+	touchpanel_wake_lock = wakeup_source_register(dev, dev_name(dev));
 
 	return 0;
 
@@ -791,6 +791,9 @@ int cyttsp5_mt_release(struct device *dev)
 {
 	struct cyttsp5_core_data *cd = dev_get_drvdata(dev);
 	struct cyttsp5_mt_data *md = &cd->md;
+
+	wakeup_source_unregister(touchpanel_wake_lock);
+	touchpanel_wake_lock = NULL;
 
 	if (md->input_device_registered) {
 		input_unregister_device(md->input);

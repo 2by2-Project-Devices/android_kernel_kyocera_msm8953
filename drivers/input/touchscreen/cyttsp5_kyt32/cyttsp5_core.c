@@ -3617,12 +3617,9 @@ queue_startup:
 	cyttsp5_start_wd_timer(cd);
 }
 
-static void cyttsp5_watchdog_timer(unsigned long handle)
+static void cyttsp5_watchdog_timer(struct timer_list *t)
 {
-	struct cyttsp5_core_data *cd = (struct cyttsp5_core_data *)handle;
-
-	if (!cd)
-		return;
+	struct cyttsp5_core_data *cd = from_timer(cd, t, watchdog_timer);
 
 	dev_vdbg(cd->dev, "%s: Watchdog timer triggered\n", __func__);
 
@@ -3753,7 +3750,7 @@ static int cyttsp5_wakeup_host(struct cyttsp5_core_data *cd)
 	}
 
 	/* attention WAKE */
-	__pm_wakeup_event(&cd->wake_lock, 1000);
+	__pm_wakeup_event(cd->wake_lock, 1000);
 	call_atten_cb(cd, CY_ATTEN_WAKE, 0);
 	return 0;
 }
@@ -5930,7 +5927,7 @@ int cyttsp5_probe(const struct cyttsp5_bus_ops *ops, struct device *dev,
 	mutex_init(&cd->change_lock);
 	cd->factory_state = false;
 	spin_lock_init(&cd->spinlock);
-	wakeup_source_init(&cd->wake_lock, "easywakeup");
+	cd->wake_lock = wakeup_source_register(dev, "easywakeup");
 
 	/* Initialize module list */
 	INIT_LIST_HEAD(&cd->module_list);
@@ -5995,8 +5992,7 @@ int cyttsp5_probe(const struct cyttsp5_bus_ops *ops, struct device *dev,
 	}
 
 	/* Setup watchdog timer */
-	setup_timer(&cd->watchdog_timer, cyttsp5_watchdog_timer,
-			(unsigned long)cd);
+	timer_setup(&cd->watchdog_timer, cyttsp5_watchdog_timer, 0);
 
 	rc = cyttsp5_setup_irq_gpio(cd);
 	if (rc < 0) {
@@ -6109,7 +6105,7 @@ error_detect:
 		cd->cpdata->init(cd->cpdata, 0, dev);
 	cyttsp5_del_core(dev);
 	dev_set_drvdata(dev, NULL);
-	wakeup_source_trash(&cd->wake_lock);
+	wakeup_source_unregister(cd->wake_lock);
 	kfree(cd);
 error_alloc_data:
 error_no_pdata:
@@ -6159,6 +6155,7 @@ int cyttsp5_release(struct cyttsp5_core_data *cd)
 	cyttsp5_free_si_ptrs(cd);
 	cyttsp5_free_hid_reports(cd);
 	kc_ts_remove(&cd->ts);
+	wakeup_source_unregister(cd->wake_lock);
 	kfree(cd);
 	return 0;
 }

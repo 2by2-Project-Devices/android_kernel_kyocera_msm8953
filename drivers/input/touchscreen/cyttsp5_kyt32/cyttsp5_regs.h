@@ -943,7 +943,7 @@ struct cyttsp5_core_data {
 	bool wake_initiated_by_device;
 	bool wait_until_wake;
 	u8 panel_id;
-	struct wakeup_source wake_lock;
+	struct wakeup_source *wake_lock;
 	struct work_struct startup_work;
 	struct work_struct resume_work;
 	struct cyttsp5_sysinfo sysinfo;

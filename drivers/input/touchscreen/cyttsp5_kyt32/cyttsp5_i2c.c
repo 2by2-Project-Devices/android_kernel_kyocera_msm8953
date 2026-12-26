@@ -34,7 +34,7 @@
 
 #include <linux/i2c.h>
 #include <linux/dma-mapping.h>
-#include <linux/i2c/i2c-msm-v2.h>
+#include <linux/i2c-msm-v2.h>
 #include <linux/version.h>
 
 #define CY_I2C_DATA_SIZE  (2 * 256)
