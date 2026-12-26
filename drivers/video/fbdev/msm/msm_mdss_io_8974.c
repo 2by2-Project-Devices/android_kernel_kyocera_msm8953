@@ -1325,11 +1325,13 @@ static void mdss_dsi_phy_regulator_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 			/*
 			 * For dual dsi case, do not reconfigure dsi phy
 			 * regulator if the other dsi controller is still
-			 * active.
+			 * active. The bootloader may ask for dual dsi on a
+			 * board that has only one dsi controller.
 			 */
 			if (!mdss_dsi_is_hw_config_dual(sdata) ||
-				(other_ctrl && (!other_ctrl->is_phyreg_enabled
-					|| other_ctrl->mmss_clamp)))
+				!other_ctrl ||
+				!other_ctrl->is_phyreg_enabled ||
+				other_ctrl->mmss_clamp)
 				mdss_dsi_28nm_phy_regulator_enable(ctrl);
 			break;
 			}
@@ -1343,7 +1345,7 @@ static void mdss_dsi_phy_regulator_ctrl(struct mdss_dsi_ctrl_pdata *ctrl,
 		 */
 		if (mdss_dsi_is_hw_config_split(ctrl->shared_data) ||
 			mdss_dsi_is_hw_config_dual(ctrl->shared_data)) {
-			if (other_ctrl && !other_ctrl->is_phyreg_enabled)
+			if (!other_ctrl || !other_ctrl->is_phyreg_enabled)
 				mdss_dsi_phy_regulator_disable(ctrl);
 		} else {
 			mdss_dsi_phy_regulator_disable(ctrl);
