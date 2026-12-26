@@ -3461,6 +3461,8 @@ static struct snd_soc_card *msm8952_populate_sndcard_dailinks(
 		len1 += ARRAY_SIZE(msm_tfa98xx_dig_be_dai_link);
 	}
 
+	msm8952_kyocera_dai_links(dailink, len1);
+
 	card->dai_link = dailink;
 	card->num_links = len1;
 	return card;

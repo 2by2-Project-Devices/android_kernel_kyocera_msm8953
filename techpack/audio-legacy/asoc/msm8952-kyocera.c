@@ -17,6 +17,7 @@
 #include <linux/kernel.h>
 #include <linux/of_gpio.h>
 #include <sound/soc.h>
+#include "msm-pcm-routing-v2.h"
 #include "msm8952-kyocera.h"
 
 /* Time the receiver amplifier needs before it can take a signal */
@@ -104,6 +105,24 @@ int msm8952_kyocera_probe(struct platform_device *pdev,
 		mbhc_cfg->plug_event = hs_ant_select;
 
 	return 0;
+}
+
+/* The speaker of KYT33 is behind a TFA9888 on the quaternary MI2S */
+void msm8952_kyocera_dai_links(struct snd_soc_dai_link *links, int num)
+{
+	int i;
+
+	if (!IS_ENABLED(CONFIG_MACH_KYOCERA_KYT33))
+		return;
+
+	for (i = 0; i < num; i++) {
+		if (links[i].id != MSM_BACKEND_DAI_QUATERNARY_MI2S_RX ||
+		    !links[i].no_pcm)
+			continue;
+
+		links[i].codec_name = "tfa98xx.5-0034";
+		links[i].codec_dai_name = "tfa98xx-aif-5-34";
+	}
 }
 
 int msm8952_kyocera_add_widgets(struct snd_soc_dapm_context *dapm)
