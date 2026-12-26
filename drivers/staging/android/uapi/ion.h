@@ -6,6 +6,15 @@
 #ifndef _UAPI_LINUX_ION_H
 #define _UAPI_LINUX_ION_H
 
+/*
+ * The HALs of Android 11 and the blobs of these devices were made for ION as
+ * it was before 4.12. ION_LEGACY accepts that, so do not make userspace mix
+ * the two interfaces.
+ */
+#ifndef __KERNEL__
+#include <linux/ion_v1.h>
+#else
+
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
@@ -121,4 +130,5 @@ struct ion_heap_query {
 #define ION_IOC_HEAP_QUERY     _IOWR(ION_IOC_MAGIC, 8, \
 					struct ion_heap_query)
 
+#endif /* __KERNEL__ */
 #endif /* _UAPI_LINUX_ION_H */
