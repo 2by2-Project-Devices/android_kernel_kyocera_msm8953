@@ -1,0 +1,14 @@
+KYOCERA camera temperature
+
+Required properties:
+- compatible:		"kyocera,hkadc"
+- io-channels:		ADC channel of the camera thermistor
+- io-channel-names:	"camera_therm"
+
+Example:
+
+	hkadc {
+		compatible = "kyocera,hkadc";
+		io-channels = <&pmi8950_vadc VADC_P_MUX1_1_1>;
+		io-channel-names = "camera_therm";
+	};

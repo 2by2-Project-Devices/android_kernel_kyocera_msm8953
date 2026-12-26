@@ -18,3 +18,4 @@ obj-$(CONFIG_QPNP_LINEAR_CHARGER)	+= qpnp-linear-charger.o
 obj-$(CONFIG_QPNP_FG)			+= qpnp-fg.o
 obj-$(CONFIG_QPNP_SMBCHARGER)		+= qpnp-smbcharger.o pmic-voter.o
 obj-$(CONFIG_KYOCERA_USB_THERM)		+= kyocera-usb-therm.o
+obj-$(CONFIG_KYOCERA_HKADC)		+= kyocera-hkadc.o
