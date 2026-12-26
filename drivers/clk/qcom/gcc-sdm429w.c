@@ -593,8 +593,14 @@ static const struct freq_tbl ftbl_blsp1_qup1_spi_apps_clk_src[] = {
 #if IS_ENABLED(CONFIG_MACH_XIAOMI_SDM439)
 	F(1920000,P_BI_TCXO, 10, 0, 0),
 #endif
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	F(3840000, P_BI_TCXO, 5, 0, 0),
+#endif
 	F(4800000, P_BI_TCXO, 4, 0, 0),
 	F(9600000, P_BI_TCXO, 2, 0, 0),
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	F(12500000, P_GPLL0_OUT_MAIN, 16, 1, 4),
+#endif
 	F(16000000, P_GPLL0_OUT_MAIN, 10, 1, 5),
 	F(19200000, P_BI_TCXO, 1, 0, 0),
 	F(25000000, P_GPLL0_OUT_MAIN, 16, 1, 2),
@@ -1270,11 +1276,20 @@ static struct clk_rcg2 sdcc1_ice_core_clk_src = {
 
 static const struct freq_tbl ftbl_sdcc2_apps_clk_src[] = {
 	F(144000, P_BI_TCXO, 16, 3, 25),
+#ifdef CONFIG_MACH_KYOCERA_KYT32
+	/* The board shifts the SD clock away from its radio bands. */
+	F(384000, P_BI_TCXO, 5, 1, 10),
+	F(20000000, P_GPLL0_OUT_MAIN, 10, 1, 4),
+	F(24000000, P_GPLL0_OUT_MAIN, 1, 1, 34),
+	F(48000000, P_GPLL0_OUT_MAIN, 1, 2, 34),
+	F(96000000, P_GPLL0_OUT_MAIN, 1, 4, 34),
+#else
 	F(400000, P_BI_TCXO, 12, 1, 4),
 	F(20000000, P_GPLL0_OUT_MAIN, 10, 1, 4),
 	F(25000000, P_GPLL0_OUT_MAIN, 16, 1, 2),
 	F(50000000, P_GPLL0_OUT_MAIN, 16, 0, 0),
 	F(100000000, P_GPLL0_OUT_MAIN, 8, 0, 0),
+#endif
 	F(177777778, P_GPLL0_OUT_MAIN, 4.5, 0, 0),
 	F(200000000, P_GPLL0_OUT_MAIN, 4, 0, 0),
 	{ }
