@@ -236,6 +236,9 @@ static bool boost_fuse[MAX_BOOST_CONFIG_FUSE_VALUE] = {0, 1, 1, 1, 1, 1, 1, 1};
 #define MSM8953_APSS_AGING_INIT_QUOT_DIFF_SIZE	8
 #define MSM8953_APSS_AGING_SENSOR_ID		6
 
+/* The aging measurement runs at 1.5 times the reference gate count */
+#define MSM8953_APSS_AGING_GCNT_SCALING_FACTOR	1500
+
 /* Use a very high value for max aging margin to be applied */
 #define MSM8953_APSS_AGING_MAX_AGE_MARGIN_QUOT	(-1000)
 
@@ -1360,6 +1363,8 @@ static int cpr4_apss_init_aging(struct cpr3_controller *ctrl)
 
 	ctrl->aging_vdd_mode = REGULATOR_MODE_NORMAL;
 	ctrl->aging_complete_vdd_mode = REGULATOR_MODE_IDLE;
+	ctrl->aging_gcnt_scaling_factor
+		= MSM8953_APSS_AGING_GCNT_SCALING_FACTOR;
 
 	ctrl->aging_sensor_count = 1;
 	ctrl->aging_sensor = kzalloc(sizeof(*ctrl->aging_sensor), GFP_KERNEL);
