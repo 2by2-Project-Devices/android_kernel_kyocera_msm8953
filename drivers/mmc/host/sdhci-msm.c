@@ -5827,7 +5827,14 @@ static int sdhci_msm_probe(struct platform_device *pdev)
 		}
 	}
 
-	if (sdhci_msm_is_bootdevice(&pdev->dev))
+	/*
+	 * Kyocera devices find their partitions by the name of the eMMC host,
+	 * so the SD card cannot disturb first stage mount. Do not depend on
+	 * userspace there: without a registered host the clocks taken in probe
+	 * stay on, and sdhci_msm_suspend_noirq() rejects every suspend.
+	 */
+	if (sdhci_msm_is_bootdevice(&pdev->dev) ||
+	    IS_ENABLED(CONFIG_MACH_KYOCERA))
 		sdhci_msm_add_host(msm_host);
 	else
 		dev_info(&pdev->dev, "%s: Defer adding host as this is not boot device\n", __func__);
