@@ -1755,6 +1755,27 @@ void sensor_suspend( void )
     return;
 }
 
+/*
+ * The hub switches the light and proximity sensor in its own suspend and
+ * resume. The driver of that sensor keeps its lock from its suspend until its
+ * resume, so the hub has to suspend first and resume last. Both drivers call
+ * this from probe, the second one makes the link.
+ */
+void sensor_order_suspend( struct device *hub, struct device *light )
+{
+    static struct device *hub_dev, *light_dev;
+
+    if( hub )
+        hub_dev = hub;
+    if( light )
+        light_dev = light;
+    if( !hub_dev || !light_dev )
+        return;
+
+    if( !device_link_add(hub_dev, light_dev, DL_FLAG_STATELESS) )
+        SENSOR_ERR_LOG("cannot link %s to %s", dev_name(hub_dev), dev_name(light_dev));
+}
+
 void sensor_resume( void )
 {
     DECLARE_BITMAP(batch_status, SENSOR_MAX);

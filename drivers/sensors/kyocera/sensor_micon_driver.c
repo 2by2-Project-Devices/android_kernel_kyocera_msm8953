@@ -6585,6 +6585,8 @@ static int32_t sensor_micon_probe( struct spi_device *client )
     sns_pre_power_cb.power_off = sns_pre_power_off;
     sensor_power_reg_cbfunc(&sns_pre_power_cb);
 
+    sensor_order_suspend(&client->dev, NULL);
+
     SENSOR_N_LOG("end");
     return 0;
 }

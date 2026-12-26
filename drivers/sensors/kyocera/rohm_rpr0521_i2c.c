@@ -3962,6 +3962,7 @@ static int ps_als_probe(struct i2c_client *client, const struct i2c_device_id *i
 	rpr0521_initialize = 1;
 	ps_als->ps_info.wake_lock =
 		wakeup_source_register(&client->dev, "ps_sensor");
+	sensor_order_suspend(NULL, &client->dev);
 #endif	/*CONFIG_USE_MICON_SOFT_STRUCTURE*/
 
 	mutex_unlock(&ps_als->control_lock);

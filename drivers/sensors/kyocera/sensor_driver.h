@@ -336,6 +336,7 @@ void sensor_set_poll_time(
     int32_t polltime
 );
 enum sensor_micon_polling_e_type sensor_get_poll_status(void);
+void sensor_order_suspend( struct device *hub, struct device *light );
 void sensor_report_abs (
     struct input_dev* dev,
     int32_t x, int32_t y, int32_t z,
