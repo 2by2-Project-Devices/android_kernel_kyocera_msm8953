@@ -16,6 +16,7 @@
 #include <dt-bindings/spmi/spmi.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/regulator/qcom,rpm-smd-regulator.h>
+#include <dt-bindings/clock/msm-clocks-8953.h>
 #include <dt-bindings/msm/msm-bus-ids.h>
 
 #define MHZ_TO_MBPS(mhz, w) ((mhz * 1000000 * w) / (1024 * 1024))
@@ -158,7 +159,9 @@
 		dump_mem: mem_dump_region {
 			compatible = "shared-dma-pool";
 			reusable;
-			size = <0x400000>;
+			alloc-ranges = <0x0 0x00000000 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0 0x400000>;
 		};
 
 		/* global autoconfigured region for contiguous allocations */
@@ -208,7 +211,6 @@
 #include "msm8953-gpu.dtsi"
 #include "msm8953-mdss.dtsi"
 #include "msm8953-mdss-pll.dtsi"
-#include "msm8953-smp2p.dtsi"
 
 &soc {
 	#address-cells = <1>;
@@ -365,7 +367,7 @@
 	};
 
 	qcom,sps {
-		compatible = "qcom,msm_sps_4k";
+		compatible = "qcom,msm-sps-4k";
 		qcom,pipe-attr-ee;
 	};
 
@@ -1461,6 +1463,7 @@
 	rpm_bus: qcom,rpm-smd {
 		compatible = "qcom,rpm-smd";
 		rpm-channel-name = "rpm_requests";
+		interrupts = <GIC_SPI 168 IRQ_TYPE_EDGE_RISING>;
 		rpm-channel-type = <15>; /* SMD_APPS_RPM */
 		};
 
@@ -1696,14 +1699,13 @@
 		compatible = "qcom,sdhci-msm";
 		reg = <0x7824900 0x500>, <0x7824000 0x800>, <0x7824e00 0x200>,
 			<0x0119d000 0x4>;
-		reg-names = "hc_mem", "core_mem", "cmdq_mem",
+		reg-names = "hc_mem", "core_mem", "cqhci_mem",
 				"tlmm_mem";
 
 		interrupts = <0 123 IRQ_TYPE_LEVEL_HIGH>,
 				<0 138 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-names = "hc_irq", "pwr_irq";
 
-		sdhc-msm-crypto = <&sdcc1_ice>;
 		qcom,bus-width = <8>;
 
 		qcom,devfreq,freq-table = <50000000 200000000>;
@@ -1864,6 +1866,7 @@
 		interrupt-names = "hs_phy_irq", "ss_phy_irq", "pwr_event_irq";
 
 		USB3_GDSC-supply = <&gdsc_usb30>;
+		dpdm-supply = <&qusb_phy>;
 		qcom,reset-ep-after-lpm-resume;
 		qcom,msm-bus,name = "usb3";
 		qcom,msm-bus,num-cases = <3>;
@@ -1905,6 +1908,11 @@
 			snps,is-utmi-l1-suspend;
 			snps,usb2-l1-disable;
 			snps,hird-threshold = /bits/ 8 <0x0>;
+			dr_mode = "otg";
+			linux,sysdev_is_parent;
+			snps,dis_u2_susphy_quirk;
+			snps,dis_enblslpm_quirk;
+			usb-core-id = <0>;
 			maximum-speed = "super-speed";
 		};
 
