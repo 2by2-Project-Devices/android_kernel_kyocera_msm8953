@@ -20,6 +20,11 @@ static int __init camera_legacy_init(void)
 		camera_legacy_enable = true;
 #endif
 
+#if IS_ENABLED(CONFIG_MACH_KYOCERA)
+	/* The camera libraries of the vendor image were built for this stack */
+	camera_legacy_enable = true;
+#endif
+
 #if IS_ENABLED(CONFIG_MSMB_CAMERA_LEGACY_M)
 #if IS_ENABLED(CONFIG_MACH_XIAOMI_LAND) || IS_ENABLED(CONFIG_MACH_XIAOMI_PRADA)
 	if (xiaomi_msm8937_mach_get() == XIAOMI_MSM8937_MACH_LAND ||

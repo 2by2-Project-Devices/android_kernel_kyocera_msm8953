@@ -22,6 +22,9 @@ static int __init msmb_camera_init(void)
 	if (xiaomi_msm8937_mach_get())
 		msmb_camera_enable = false;
 #endif
+#if IS_ENABLED(CONFIG_MACH_KYOCERA)
+	msmb_camera_enable = false;
+#endif
 #endif
 
 #if IS_ENABLED(CONFIG_MSMB_CAMERA_LEGACY_M)
