@@ -487,6 +487,15 @@ static int card_busy_detect(struct mmc_card *card, unsigned int timeout_ms,
 			*resp_errs |= status;
 
 		/*
+		 * A write to a write-protected group leaves the card waiting
+		 * for data, and only CMD12 gets it out of there. The boot chain
+		 * of some devices protects partitions this way.
+		 */
+		if (resp_errs && (status & R1_WP_VIOLATION) &&
+		    R1_CURRENT_STATE(status) == R1_STATE_RCV)
+			return -EIO;
+
+		/*
 		 * Timeout if the device never becomes ready for data and never
 		 * leaves the program state.
 		 */
@@ -1962,6 +1971,13 @@ static int mmc_blk_card_busy(struct mmc_card *card, struct request *req)
 		return 0;
 
 	err = card_busy_detect(card, MMC_BLK_TIMEOUT_MS, &status);
+
+	/* Another try would meet the same write protection. */
+	if (status & R1_WP_VIOLATION) {
+		pr_err_ratelimited("%s: write protect violation, status %#x\n",
+				   req->rq_disk->disk_name, status);
+		mqrq->retries = MMC_NO_RETRIES;
+	}
 
 	/*
 	 * Do not assume data transferred correctly if there are any error bits

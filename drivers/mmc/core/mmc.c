@@ -1288,6 +1288,11 @@ static int mmc_select_hs400(struct mmc_card *card)
 	/* Switch card to HS400 */
 	val = EXT_CSD_TIMING_HS400 |
 	      card->drive_strength << EXT_CSD_DRV_STR_SHIFT;
+#ifdef CONFIG_MACH_KYOCERA
+	/* The Toshiba parts on these boards need driver type 4. */
+	if (card->cid.manfid == CID_MANFID_TOSHIBA)
+		val = EXT_CSD_TIMING_HS400 | 4 << EXT_CSD_DRV_STR_SHIFT;
+#endif
 	err = __mmc_switch(card, EXT_CSD_CMD_SET_NORMAL,
 			   EXT_CSD_HS_TIMING, val,
 			   card->ext_csd.generic_cmd6_time, 0,
@@ -2052,6 +2057,14 @@ static int mmc_init_card(struct mmc_host *host, u32 ocr,
 					mmc_hostname(host), __func__, err);
 			goto free_card;
 		}
+
+#ifdef CONFIG_MACH_KYOCERA
+		/*
+		 * These boards ship with the cache off for every eMMC. The
+		 * table in quirks.h only applies once the card is running.
+		 */
+		card->quirks |= MMC_QUIRK_CACHE_DISABLE;
+#endif
 	}
 
 	/*
@@ -2430,6 +2443,11 @@ int mmc_send_pon(struct mmc_card *card)
 
 	if (!mmc_can_poweroff_notify(card))
 		goto out;
+
+#ifdef CONFIG_MACH_KYOCERA
+	/* The supply can go away on a restart too. */
+	card->pon_type = MMC_LONG_PON;
+#endif
 
 	mmc_get_card(card, NULL);
 	if (card->pon_type & MMC_LONG_PON)
