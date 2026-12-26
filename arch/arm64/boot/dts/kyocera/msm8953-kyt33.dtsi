@@ -55,6 +55,11 @@
 	size = <0 0x1400000>;
 };
 
+/* The bootloader does not load cmnlib64, the driver has to do it */
+&qcom_seecom {
+	/delete-property/ qcom,commonlib64-loaded-by-uefi;
+};
+
 / {
 	reserved-memory {
 		/*
