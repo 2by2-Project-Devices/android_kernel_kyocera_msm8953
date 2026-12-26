@@ -60,13 +60,20 @@ static int32_t sns_spi_write_proc(uint8_t adr, const uint8_t *data, uint8_t size
     int32_t ret = 0;
     struct spi_message  message;
     struct spi_transfer transfer;
-    uint8_t send_data[100];
+    uint8_t *send_data;
 
     SENSOR_N_LOG("start");
 
     if((data == NULL) || (size == 0)){
         SENSOR_ERR_LOG("end return[SNS_RC_ERR]");
         return SNS_RC_ERR;
+    }
+
+    /* The controller may use DMA, which cannot reach the stack */
+    send_data = kmalloc(1 + size, GFP_KERNEL);
+    if(send_data == NULL){
+        SENSOR_ERR_LOG("end return[ENOMEM]");
+        return -ENOMEM;
     }
 
     adr &= SSIO_MASK_WRITE;
@@ -83,6 +90,7 @@ static int32_t sns_spi_write_proc(uint8_t adr, const uint8_t *data, uint8_t size
     spi_message_add_tail(&transfer, &message);
 
     ret = spi_sync(client_sns, &message);
+    kfree(send_data);
     if(ret < 0){
         SENSOR_ERR_LOG("falut spi_sync()-->ret[%d]",ret);
     }
@@ -97,6 +105,7 @@ static int32_t sns_spi_read_proc(uint8_t adr, uint8_t *data, uint16_t size)
 
     struct spi_message  message;
     struct spi_transfer transfer[2];
+    uint8_t *buf;
 
     SENSOR_N_LOG("start");
 
@@ -105,27 +114,36 @@ static int32_t sns_spi_read_proc(uint8_t adr, uint8_t *data, uint16_t size)
         return SNS_RC_ERR;
     }
 
+    /* Neither the address nor the caller's buffer have to suit DMA */
+    buf = kmalloc(ARCH_DMA_MINALIGN + size, GFP_KERNEL);
+    if(buf == NULL){
+        SENSOR_ERR_LOG("end return[ENOMEM]");
+        return -ENOMEM;
+    }
+
     memset(&transfer, 0, sizeof(transfer));
 
-    adr |= SSIO_MASK_READ;
+    buf[0] = adr | SSIO_MASK_READ;
 
     spi_message_init(&message);
 
-    transfer[0].tx_buf = &adr;
+    transfer[0].tx_buf = buf;
     transfer[0].rx_buf = NULL;
     transfer[0].len    = 1;
     spi_message_add_tail(&transfer[0], &message);
 
     transfer[1].tx_buf = NULL;
-    transfer[1].rx_buf = (void *)data;
+    transfer[1].rx_buf = buf + ARCH_DMA_MINALIGN;
     transfer[1].len    = size;
     spi_message_add_tail(&transfer[1], &message);
 
     ret = spi_sync(client_sns, &message);
     if(ret < 0){
         SENSOR_ERR_LOG("falut spi_sync()-->ret[%d]",ret);
+    }else{
+        memcpy(data, buf + ARCH_DMA_MINALIGN, size);
     }
-
+    kfree(buf);
 
     SENSOR_N_LOG("end - return[%d]",ret);
     return ret;
