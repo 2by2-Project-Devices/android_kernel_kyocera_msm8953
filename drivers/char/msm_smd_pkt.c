@@ -55,6 +55,7 @@
  * @rskb:       current skb being read
  * @rdata:      data pointer in current skb
  * @rdata_len:  remaining data to be read from skb
+ * @termios:    terminal settings, only stored for userspace
  */
 struct smd_pkt_dev {
 
@@ -79,6 +80,7 @@ struct smd_pkt_dev {
 	struct sk_buff *rskb;
 	unsigned char *rdata;
 	size_t rdata_len;
+	struct ktermios termios;
 };
 
 #define dev_to_smd_pkt_devp(_dev) container_of(_dev, struct smd_pkt_dev, dev)
@@ -261,6 +263,51 @@ static int smd_pkt_tiocmset(struct smd_pkt_dev *smd_pkt_devp, unsigned int cmd,
 }
 
 /**
+ * smd_pkt_tty_ioctl() - terminal calls on the smd_pkt device
+ * smd_pkt_devp: Pointer to the smd_pkt device, locked by the caller.
+ * cmd:         IOCTL command.
+ * arg:         Arguments to the ioctl call.
+ *
+ * Some channels used to be served by the smd tty driver, and their users
+ * still set them up like a terminal. The settings have no effect on the
+ * packets. Writes are not buffered here, so there is nothing to drain.
+ */
+static int smd_pkt_tty_ioctl(struct smd_pkt_dev *smd_pkt_devp,
+			     unsigned int cmd, unsigned long arg)
+{
+	struct termios __user *utermios = (struct termios __user *)arg;
+	struct ktermios termios = smd_pkt_devp->termios;
+
+	switch (cmd) {
+	case TCGETS:
+		if (kernel_termios_to_user_termios_1(utermios, &termios))
+			return -EFAULT;
+		return 0;
+	case TCSETS:
+	case TCSETSW:
+	case TCSETSF:
+		if (user_termios_to_kernel_termios_1(&termios, utermios))
+			return -EFAULT;
+		smd_pkt_devp->termios = termios;
+		if (cmd == TCSETSF)
+			skb_queue_purge(&smd_pkt_devp->queue);
+		return 0;
+	case TCFLSH:
+		if (arg > TCIOFLUSH)
+			return -EINVAL;
+		/* A packet that is already being read stays with its reader */
+		if (arg != TCOFLUSH)
+			skb_queue_purge(&smd_pkt_devp->queue);
+		return 0;
+	case TCSBRK:
+		/* tcdrain() passes 1, zero would send a break */
+		return arg ? 0 : -EINVAL;
+	}
+
+	return -ENOIOCTLCMD;
+}
+
+/**
  * smd_pkt_ioctl() - ioctl() syscall for the smd_pkt device
  * file:        Pointer to the file structure.
  * cmd:         IOCTL command.
@@ -326,6 +373,14 @@ static long smd_pkt_ioctl(struct file *file, unsigned int cmd,
 	case TIOCMBIS:
 	case TIOCMBIC:
 		ret = smd_pkt_tiocmset(smd_pkt_devp, cmd, arg);
+		break;
+	case TCGETS:
+	case TCSETS:
+	case TCSETSW:
+	case TCSETSF:
+	case TCFLSH:
+	case TCSBRK:
+		ret = smd_pkt_tty_ioctl(smd_pkt_devp, cmd, arg);
 		break;
 	case SMD_PKT_IOCTL_QUEUE_RX_INTENT:
 		/* Return success to not break userspace client logic */
@@ -823,6 +878,7 @@ static int smd_pkt_create_device(struct device *parent,
 	smd_pkt_devp->rdata_len = 0;
 
 	skb_queue_head_init(&smd_pkt_devp->queue);
+	smd_pkt_devp->termios.c_cflag = B38400 | CS8 | CREAD | HUPCL;
 	init_waitqueue_head(&smd_pkt_devp->readq);
 
 	device_initialize(dev);
