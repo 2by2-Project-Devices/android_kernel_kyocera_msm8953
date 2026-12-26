@@ -1,0 +1,310 @@
+/*
+ * This software is contributed or developed by KYOCERA Corporation.
+ * (C) 2018 KYOCERA Corporation
+ */
+/* Copyright (c) 2015, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+&mdss_mdp {
+	dsi_kc_boe_wuxga_video: qcom,mdss_dsi_kc_boe_wuxga_video {
+		qcom,mdss-dsi-panel-name = "kc boe wuxga video mode dsi panel";
+		qcom,mdss-dsi-panel-controller = <&mdss_dsi0>;
+		qcom,mdss-dsi-panel-type = "dsi_video_mode";
+		qcom,mdss-dsi-panel-destination = "display_1";
+		qcom,mdss-dsi-panel-framerate = <60>;
+		qcom,mdss-dsi-virtual-channel-id = <0>;
+		qcom,mdss-dsi-stream = <0>;
+		qcom,mdss-dsi-panel-width = <1200>;
+		qcom,mdss-dsi-panel-height = <1920>;
+		qcom,mdss-dsi-h-front-porch = <80>;
+		qcom,mdss-dsi-h-back-porch = <32>;
+		qcom,mdss-dsi-h-pulse-width = <4>;
+		qcom,mdss-dsi-h-sync-skew = <0>;
+		qcom,mdss-dsi-v-back-porch = <14>;
+		qcom,mdss-dsi-v-front-porch = <11>;
+		qcom,mdss-dsi-v-pulse-width = <1>;
+		qcom,mdss-dsi-h-left-border = <0>;
+		qcom,mdss-dsi-h-right-border = <0>;
+		qcom,mdss-dsi-v-top-border = <0>;
+		qcom,mdss-dsi-v-bottom-border = <0>;
+		qcom,mdss-dsi-bpp = <24>;
+		qcom,mdss-dsi-underflow-color = <0xff>;
+		qcom,mdss-dsi-border-color = <0>;
+		qcom,mdss-dsi-on-command = [
+			15 01 00 00 03 00 02 8f a5
+			05 01 00 00 16 00 01 01
+			15 01 00 00 03 00 02 8f a5
+			15 01 00 00 00 00 02 83 00
+			15 01 00 00 00 00 02 84 00
+			15 01 00 00 00 00 02 8c 8e
+			15 01 00 00 00 00 02 cd 6c
+			15 01 00 00 00 00 02 c0 8b
+			15 01 00 00 00 00 02 c8 f0
+			15 01 00 00 00 00 02 8b 10
+			15 01 00 00 00 00 02 a9 20
+			15 01 00 00 00 00 02 97 00
+			15 01 00 00 00 00 02 fa 0d
+			15 01 00 00 00 00 02 fd 13
+			15 01 00 00 00 00 02 83 aa
+			15 01 00 00 00 00 02 84 11
+			15 01 00 00 00 00 02 a9 4b
+			15 01 00 00 00 00 02 83 bb
+			15 01 00 00 00 00 02 84 22
+			15 01 00 00 00 00 02 94 b9
+			15 01 00 00 00 00 02 a1 ff
+			15 01 00 00 00 00 02 a2 fa
+			15 01 00 00 00 00 02 a3 f3
+			15 01 00 00 00 00 02 a4 ed
+			15 01 00 00 00 00 02 a5 e7
+			15 01 00 00 00 00 02 a6 e2
+			15 01 00 00 00 00 02 a7 dc
+			15 01 00 00 00 00 02 a8 d7
+			15 01 00 00 00 00 02 a9 d1
+			15 01 00 00 00 00 02 aa cc
+			15 01 00 00 00 00 02 b4 1c
+			15 01 00 00 00 00 02 b5 38
+			15 01 00 00 00 00 02 b6 30
+			15 01 00 00 00 00 02 96 00
+			15 01 00 00 00 00 02 99 06
+			15 01 00 00 00 00 02 9a 10
+			15 01 00 00 00 00 02 90 40
+			15 01 00 00 00 00 02 83 aa
+			15 01 00 00 00 00 02 84 11
+			15 01 00 00 00 00 02 c0 07
+			15 01 00 00 00 00 02 c1 09
+			15 01 00 00 00 00 02 c2 16
+			15 01 00 00 00 00 02 c3 24
+			15 01 00 00 00 00 02 c4 32
+			15 01 00 00 00 00 02 c5 3e
+			15 01 00 00 00 00 02 c6 48
+			15 01 00 00 00 00 02 c7 51
+			15 01 00 00 00 00 02 c8 59
+			15 01 00 00 00 00 02 c9 d1
+			15 01 00 00 00 00 02 ca da
+			15 01 00 00 00 00 02 cb f7
+			15 01 00 00 00 00 02 cc 07
+			15 01 00 00 00 00 02 cd 0a
+			15 01 00 00 00 00 02 ce 0d
+			15 01 00 00 00 00 02 cf 0f
+			15 01 00 00 00 00 02 d0 0a
+			15 01 00 00 00 00 02 d1 1e
+			15 01 00 00 00 00 02 d2 2f
+			15 01 00 00 00 00 02 d3 52
+			15 01 00 00 00 00 02 d4 58
+			15 01 00 00 00 00 02 d5 b0
+			15 01 00 00 00 00 02 d6 b6
+			15 01 00 00 00 00 02 d7 bc
+			15 01 00 00 00 00 02 d8 cf
+			15 01 00 00 00 00 02 d9 d8
+			15 01 00 00 00 00 02 da e2
+			15 01 00 00 00 00 02 db ec
+			15 01 00 00 00 00 02 dc f8
+			15 01 00 00 00 00 02 dd ff
+			15 01 00 00 00 00 02 de f8
+			15 01 00 00 00 00 02 df 0f
+			15 01 00 00 00 00 02 e0 15
+			15 01 00 00 00 00 02 e1 17
+			15 01 00 00 00 00 02 e2 20
+			15 01 00 00 00 00 02 e3 30
+			15 01 00 00 00 00 02 e4 3e
+			15 01 00 00 00 00 02 e5 4a
+			15 01 00 00 00 00 02 e6 54
+			15 01 00 00 00 00 02 e7 5d
+			15 01 00 00 00 00 02 e8 65
+			15 01 00 00 00 00 02 e9 dd
+			15 01 00 00 00 00 02 ea e6
+			15 01 00 00 00 00 02 eb ff
+			15 01 00 00 00 00 02 ec 0d
+			15 01 00 00 00 00 02 ed 10
+			15 01 00 00 00 00 02 ee 0d
+			15 01 00 00 00 00 02 ef 0f
+			15 01 00 00 00 00 02 f0 14
+			15 01 00 00 00 00 02 f1 2e
+			15 01 00 00 00 00 02 f2 3f
+			15 01 00 00 00 00 02 f3 62
+			15 01 00 00 00 00 02 f4 6a
+			15 01 00 00 00 00 02 f5 c2
+			15 01 00 00 00 00 02 f6 ca
+			15 01 00 00 00 00 02 f7 d2
+			15 01 00 00 00 00 02 f8 db
+			15 01 00 00 00 00 02 f9 e4
+			15 01 00 00 00 00 02 fa ee
+			15 01 00 00 00 00 02 fb f8
+			15 01 00 00 00 00 02 fc fe
+			15 01 00 00 00 00 02 fd ff
+			15 01 00 00 00 00 02 fe f8
+			15 01 00 00 00 00 02 ff 0f
+			15 01 00 00 00 00 02 83 bb
+			15 01 00 00 00 00 02 84 22
+			15 01 00 00 00 00 02 c0 07
+			15 01 00 00 00 00 02 c1 09
+			15 01 00 00 00 00 02 c2 16
+			15 01 00 00 00 00 02 c3 24
+			15 01 00 00 00 00 02 c4 32
+			15 01 00 00 00 00 02 c5 3e
+			15 01 00 00 00 00 02 c6 48
+			15 01 00 00 00 00 02 c7 51
+			15 01 00 00 00 00 02 c8 59
+			15 01 00 00 00 00 02 c9 d1
+			15 01 00 00 00 00 02 ca da
+			15 01 00 00 00 00 02 cb f7
+			15 01 00 00 00 00 02 cc 07
+			15 01 00 00 00 00 02 cd 0a
+			15 01 00 00 00 00 02 ce 0d
+			15 01 00 00 00 00 02 cf 0f
+			15 01 00 00 00 00 02 d0 0a
+			15 01 00 00 00 00 02 d1 1e
+			15 01 00 00 00 00 02 d2 2f
+			15 01 00 00 00 00 02 d3 52
+			15 01 00 00 00 00 02 d4 58
+			15 01 00 00 00 00 02 d5 b0
+			15 01 00 00 00 00 02 d6 b6
+			15 01 00 00 00 00 02 d7 bc
+			15 01 00 00 00 00 02 d8 cf
+			15 01 00 00 00 00 02 d9 d8
+			15 01 00 00 00 00 02 da e2
+			15 01 00 00 00 00 02 db ec
+			15 01 00 00 00 00 02 dc f8
+			15 01 00 00 00 00 02 dd ff
+			15 01 00 00 00 00 02 de f8
+			15 01 00 00 00 00 02 df 0f
+			15 01 00 00 00 00 02 e0 15
+			15 01 00 00 00 00 02 e1 17
+			15 01 00 00 00 00 02 e2 20
+			15 01 00 00 00 00 02 e3 30
+			15 01 00 00 00 00 02 e4 3e
+			15 01 00 00 00 00 02 e5 4a
+			15 01 00 00 00 00 02 e6 54
+			15 01 00 00 00 00 02 e7 5d
+			15 01 00 00 00 00 02 e8 65
+			15 01 00 00 00 00 02 e9 dd
+			15 01 00 00 00 00 02 ea e6
+			15 01 00 00 00 00 02 eb ff
+			15 01 00 00 00 00 02 ec 0d
+			15 01 00 00 00 00 02 ed 10
+			15 01 00 00 00 00 02 ee 0d
+			15 01 00 00 00 00 02 ef 0f
+			15 01 00 00 00 00 02 f0 14
+			15 01 00 00 00 00 02 f1 2e
+			15 01 00 00 00 00 02 f2 3f
+			15 01 00 00 00 00 02 f3 62
+			15 01 00 00 00 00 02 f4 6a
+			15 01 00 00 00 00 02 f5 c2
+			15 01 00 00 00 00 02 f6 ca
+			15 01 00 00 00 00 02 f7 d2
+			15 01 00 00 00 00 02 f8 db
+			15 01 00 00 00 00 02 f9 e4
+			15 01 00 00 00 00 02 fa ee
+			15 01 00 00 00 00 02 fb f8
+			15 01 00 00 00 00 02 fc fe
+			15 01 00 00 00 00 02 fd ff
+			15 01 00 00 00 00 02 fe f8
+			15 01 00 00 00 00 02 ff 0f
+			15 01 00 00 00 00 02 83 cc
+			15 01 00 00 00 00 02 84 33
+			15 01 00 00 00 00 02 c0 07
+			15 01 00 00 00 00 02 c1 09
+			15 01 00 00 00 00 02 c2 16
+			15 01 00 00 00 00 02 c3 24
+			15 01 00 00 00 00 02 c4 32
+			15 01 00 00 00 00 02 c5 3e
+			15 01 00 00 00 00 02 c6 48
+			15 01 00 00 00 00 02 c7 51
+			15 01 00 00 00 00 02 c8 59
+			15 01 00 00 00 00 02 c9 d1
+			15 01 00 00 00 00 02 ca da
+			15 01 00 00 00 00 02 cb f7
+			15 01 00 00 00 00 02 cc 07
+			15 01 00 00 00 00 02 cd 0a
+			15 01 00 00 00 00 02 ce 0d
+			15 01 00 00 00 00 02 cf 0f
+			15 01 00 00 00 00 02 d0 0a
+			15 01 00 00 00 00 02 d1 1e
+			15 01 00 00 00 00 02 d2 2f
+			15 01 00 00 00 00 02 d3 52
+			15 01 00 00 00 00 02 d4 58
+			15 01 00 00 00 00 02 d5 b0
+			15 01 00 00 00 00 02 d6 b6
+			15 01 00 00 00 00 02 d7 bc
+			15 01 00 00 00 00 02 d8 cf
+			15 01 00 00 00 00 02 d9 d8
+			15 01 00 00 00 00 02 da e2
+			15 01 00 00 00 00 02 db ec
+			15 01 00 00 00 00 02 dc f8
+			15 01 00 00 00 00 02 dd ff
+			15 01 00 00 00 00 02 de f8
+			15 01 00 00 00 00 02 df 0f
+			15 01 00 00 00 00 02 e0 15
+			15 01 00 00 00 00 02 e1 17
+			15 01 00 00 00 00 02 e2 20
+			15 01 00 00 00 00 02 e3 30
+			15 01 00 00 00 00 02 e4 3e
+			15 01 00 00 00 00 02 e5 4a
+			15 01 00 00 00 00 02 e6 54
+			15 01 00 00 00 00 02 e7 5d
+			15 01 00 00 00 00 02 e8 65
+			15 01 00 00 00 00 02 e9 dd
+			15 01 00 00 00 00 02 ea e6
+			15 01 00 00 00 00 02 eb ff
+			15 01 00 00 00 00 02 ec 0d
+			15 01 00 00 00 00 02 ed 10
+			15 01 00 00 00 00 02 ee 0d
+			15 01 00 00 00 00 02 ef 0f
+			15 01 00 00 00 00 02 f0 14
+			15 01 00 00 00 00 02 f1 2e
+			15 01 00 00 00 00 02 f2 3f
+			15 01 00 00 00 00 02 f3 62
+			15 01 00 00 00 00 02 f4 6a
+			15 01 00 00 00 00 02 f5 c2
+			15 01 00 00 00 00 02 f6 ca
+			15 01 00 00 00 00 02 f7 d2
+			15 01 00 00 00 00 02 f8 db
+			15 01 00 00 00 00 02 f9 e4
+			15 01 00 00 00 00 02 fa ee
+			15 01 00 00 00 00 02 fb f8
+			15 01 00 00 00 00 02 fc fe
+			15 01 00 00 00 00 02 fd ff
+			15 01 00 00 00 00 02 fe f8
+			15 01 00 00 00 00 02 ff 0f];
+		qcom,mdss-dsi-post-panel-on-command = [
+			05 01 00 00 c8 00 01 11
+			15 01 00 00 00 00 02 8f 00];
+		qcom,mdss-dsi-off-command = [
+			15 01 00 00 03 00 02 8f a5
+			05 01 00 00 0f 00 01 10];
+		qcom,mdss-dsi-on-command-state = "dsi_lp_mode";
+		qcom,mdss-dsi-on-post-command-state = "dsi_lp_mode";
+		qcom,mdss-dsi-off-command-state = "dsi_lp_mode";
+		qcom,mdss-dsi-h-sync-pulse = <0>;
+		qcom,mdss-dsi-traffic-mode = "non_burst_sync_event";
+		qcom,mdss-dsi-bllp-eof-power-mode;
+		qcom,mdss-dsi-bllp-power-mode;
+		qcom,mdss-dsi-lane-0-state;
+		qcom,mdss-dsi-lane-1-state;
+		qcom,mdss-dsi-lane-2-state;
+		qcom,mdss-dsi-lane-3-state;
+		qcom,mdss-dsi-panel-timings = [f2 3a 28 00 6c 6e 2c 4b 2e 03 04 00];
+		qcom,mdss-dsi-t-clk-post = <0x0d>;
+		qcom,mdss-dsi-t-clk-pre = <0x2d>;
+		qcom,mdss-dsi-bl-min-level = <1>;
+		qcom,mdss-dsi-bl-max-level = <4095>;
+		qcom,mdss-dsi-dma-trigger = "trigger_sw";
+		qcom,mdss-dsi-mdp-trigger = "none";
+		qcom,mdss-dsi-bl-pmic-control-type = "bl_ctrl_wled";
+		qcom,mdss-dsi-tx-eot-append;
+		qcom,mdss-pan-physical-width-dimension = <108>;
+		qcom,mdss-pan-physical-height-dimension = <172>;
+		qcom,mdss-dsi-force-clock-lane-hs;
+		qcom,suspend-ulps-enabled;
+		qcom,mdss-dsi-lp11-init;
+	};
+};

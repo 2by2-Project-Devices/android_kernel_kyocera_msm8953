@@ -1,0 +1,332 @@
+/*
+ * KYOCERA KYT32 pin states, on top of msm8937-pinctrl.dtsi
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+&tlmm {
+	/* The touch controller must not be powered through its bus pins */
+	i2c_3_off: i2c_3_off {
+		mux {
+			pins = "gpio10", "gpio11";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio10", "gpio11";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	tp_int_active: tp_int_active {
+		mux {
+			pins = "gpio65";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio65";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	tp_int_suspend: tp_int_suspend {
+		mux {
+			pins = "gpio65";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio65";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	typec_int_default: typec_int_default {
+		mux {
+			pins = "gpio128";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio128";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	typec_enb_default: typec_enb_default {
+		mux {
+			pins = "gpio129";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio129";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	main_flash_default: main_flash_default {
+		mux {
+			pins = "gpio46";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio46";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	/* The sensor hub: MOSI and CLK, MISO, CS */
+	spi8_default: spi8_default {
+		mux {
+			pins = "gpio96", "gpio99";
+			function = "blsp_spi8";
+		};
+
+		config {
+			pins = "gpio96", "gpio99";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	spi8_sleep: spi8_sleep {
+		mux {
+			pins = "gpio96", "gpio99";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio96", "gpio99";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	spi8_miso_default: spi8_miso_default {
+		mux {
+			pins = "gpio97";
+			function = "blsp_spi8";
+		};
+
+		config {
+			pins = "gpio97";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	spi8_miso_sleep: spi8_miso_sleep {
+		mux {
+			pins = "gpio97";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio97";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	spi8_cs0_active: spi8_cs0_active {
+		mux {
+			pins = "gpio98";
+			function = "blsp_spi8";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	spi8_cs0_sleep: spi8_cs0_sleep {
+		mux {
+			pins = "gpio98";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio98";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	micon_rst_n_active: micon_rst_n_active {
+		mux {
+			pins = "gpio90";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio90";
+			drive-strength = <2>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	micon_rst_n_suspend: micon_rst_n_suspend {
+		mux {
+			pins = "gpio90";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio90";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	micon_brmp_active: micon_brmp_active {
+		mux {
+			pins = "gpio125";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio125";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	micon_int_n_active: micon_int_n_active {
+		mux {
+			pins = "gpio127";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio127";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	proximity_int_n: proximity_int_n {
+		mux {
+			pins = "gpio43";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio43";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+/* The bus lines stay with the controller while the bus is idle */
+&i2c_2_sleep {
+	mux {
+		function = "blsp_i2c2";
+	};
+};
+
+&i2c_3_sleep {
+	mux {
+		function = "blsp_i2c3";
+	};
+};
+
+&i2c_4_sleep {
+	mux {
+		function = "blsp_i2c4";
+	};
+};
+
+&gpio_key_active {
+	mux {
+		pins = "gpio86", "gpio93", "gpio126";
+	};
+
+	config {
+		pins = "gpio86", "gpio93", "gpio126";
+		/delete-property/ bias-pull-up;
+		bias-disable;
+	};
+};
+
+&gpio_key_suspend {
+	mux {
+		pins = "gpio86", "gpio93", "gpio126";
+	};
+
+	config {
+		pins = "gpio86", "gpio93", "gpio126";
+		/delete-property/ bias-pull-up;
+		bias-disable;
+	};
+};
+
+&sdc1_cmd_on {
+	config {
+		/delete-property/ bias-pull-up;
+		bias-disable;
+		drive-strength = <8>;
+	};
+};
+
+&sdc1_data_on {
+	config {
+		drive-strength = <8>;
+	};
+};
+
+&sdc2_cmd_on {
+	config {
+		drive-strength = <6>;
+	};
+};
+
+&sdc2_data_on {
+	config {
+		drive-strength = <6>;
+	};
+};
+
+&sdc2_clk_off {
+	config {
+		/delete-property/ bias-disable;
+		bias-pull-down;
+	};
+};
+
+&sdc2_cmd_off {
+	config {
+		/delete-property/ bias-pull-up;
+		bias-pull-down;
+	};
+};
+
+&sdc2_data_off {
+	config {
+		/delete-property/ bias-pull-up;
+		bias-pull-down;
+	};
+};
