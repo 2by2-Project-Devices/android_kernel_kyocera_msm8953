@@ -1,921 +1,490 @@
-/*****************************************************************************
-	Copyright(c) 2013 FCI Inc. All Rights Reserved
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ * FCI FC8300 ISDB-T receiver on SPI
+ *
+ * Copyright(c) 2013 FCI Inc. All Rights Reserved
+ */
 
-	File name : fc8300.c
-
-	Description : Driver source file
-
-	This program is free software; you can redistribute it and/or modify
-	it under the terms of the GNU General Public License as published by
-	the Free Software Foundation; either version 2 of the License, or
-	(at your option) any later version.
-
-	This program is distributed in the hope that it will be useful,
-	but WITHOUT ANY WARRANTY; without even the implied warranty of
-	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-	GNU General Public License for more details.
-
-	You should have received a copy of the GNU General Public License
-	along with this program; if not, write to the Free Software
-	Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA 02111-1307 USA
-
-	History :
-	----------------------------------------------------------------------
-*******************************************************************************/
-#include <linux/miscdevice.h>
-#include <linux/interrupt.h>
-#include <linux/kthread.h>
-#include <linux/poll.h>
-#include <linux/vmalloc.h>
-#include <linux/irq.h>
 #include <linux/delay.h>
-#include <linux/slab.h>
-#include <linux/gpio.h>
+#include <linux/gpio/consumer.h>
+#include <linux/interrupt.h>
+#include <linux/irq.h>
+#include <linux/kfifo.h>
+#include <linux/miscdevice.h>
 #include <linux/module.h>
-#include <linux/io.h>
-/* 2017-12-01 DTV Mod S */
-#include <linux/of_gpio.h>
-/* 2017-12-01 DTV Mod E */
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/poll.h>
+#include <linux/regulator/consumer.h>
+#include <linux/slab.h>
+#include <linux/spi/spi.h>
+#include <linux/uaccess.h>
+#include <linux/vmalloc.h>
 
+#include "fci_types.h"
 #include "fc8300.h"
-#include "bbm.h"
-#include "fci_oal.h"
-#include "fci_tun.h"
+#include "fc8300_bb.h"
 #include "fc8300_regs.h"
-#include "fc8300_isr.h"
 #include "fci_hal.h"
+#include "fci_tun.h"
 
-struct ISDBT_INIT_INFO_T *hInit;
-
-/* 2017-12-01 DTV Mod S */
-//#define RING_BUFFER_SIZE	(188 * 320 * 8)
-#define RING_BUFFER_SIZE	(188 * 320 * 32)
-/* 2017-12-01 DTV Mod E */
-
-/* GPIO(RESET & INTRRUPT) Setting */
-#define FC8300_NAME		"isdbt"
-
-/* 2017-12-01 DTV Mod S */
-//#define GPIO_ISDBT_IRQ 0x24
-//#define GPIO_ISDBT_PWR_EN 1
-//#define GPIO_ISDBT_RST 2
-static int irq_gpio;
-static int enable_gpio;
-static int reset_gpio;
-
-#define GPIO_ISDBT_IRQ		irq_gpio
-#define GPIO_ISDBT_PWR_EN	enable_gpio
-#define GPIO_ISDBT_RST		reset_gpio
-/* 2017-12-01 DTV Mod E */
-
-struct ISDBT_OPEN_INFO_T hOpen_Val;
-u8 static_ringbuffer[RING_BUFFER_SIZE];
-
-enum ISDBT_MODE driver_mode = ISDBT_POWEROFF;
-static DEFINE_MUTEX(ringbuffer_lock);
-static DEFINE_MUTEX(driver_mode_lock);
-static DECLARE_WAIT_QUEUE_HEAD(isdbt_isr_wait);
-#ifdef FEATURE_TS_CHECK
-u32 check_cnt_size;
-
-#define MAX_DEMUX           2
+#define TS_PACKET		188
+/* Holds 1seg for 10 seconds. Has to be a power of 2. */
+#define TS_FIFO_SIZE		SZ_512K
+#define RF_LOAD_UA		180
 
 /*
- * Sync Byte 0xb8
+ * The chip interrupts each time it has this many packets. The vendor value of
+ * 320 suits full-seg. 1seg has 416 kbit/s at most and needs more than a
+ * second to collect as many, which delays every channel change.
  */
-#define SYNC_BYTE_INVERSION
+static unsigned int oneseg_packets = 64;
+module_param(oneseg_packets, uint, 0644);
+MODULE_PARM_DESC(oneseg_packets, "1seg packets per interrupt, 8 to 320");
 
-struct pid_info {
-	unsigned long count;
-	unsigned long discontinuity;
-	unsigned long continuity;
+struct fc8300 {
+	struct spi_device *spi;
+	struct regulator *rf;
+	struct gpio_desc *enable;
+	struct gpio_desc *reset;
+	struct miscdevice misc;
+	unsigned long in_use;
+
+	/* Protects the chip and the fields below */
+	struct mutex lock;
+	bool powered;
+	bool ready;		/* INIT is done */
+	bool selected;		/* TUNER_SELECT is done */
+	bool streaming;
+	u32 block;		/* bytes per interrupt */
+	u8 *ts;
+
+	/* Protects the FIFO. Taken inside of lock. */
+	struct mutex fifo_lock;
+	struct kfifo fifo;
+	wait_queue_head_t wait;
 };
 
-struct demux_info {
-	struct pid_info  pids[8192];
-
-	unsigned long    ts_packet_c;
-	unsigned long    malformed_packet_c;
-	unsigned long    tot_scraped_sz;
-	unsigned long    packet_no;
-	unsigned long    sync_err;
-	unsigned long 	   sync_err_set;
-};
-
-static int is_sync(unsigned char *p)
+static void fc8300_flush(struct fc8300 *d)
 {
-	int syncword = p[0];
-#ifdef SYNC_BYTE_INVERSION
-	if (0x47 == syncword || 0xb8 == syncword)
-		return 1;
-#else
-	if (0x47 == syncword)
-		return 1;
-#endif
-	return 0;
-}
-static struct demux_info demux[MAX_DEMUX];
-
-int print_pkt_log(void)
-{
-	unsigned long i = 0;
-
-	print_log(NULL, "\nPKT_TOT : %d, SYNC_ERR : %d, SYNC_ERR_BIT : %d \
-		, ERR_PKT : %d \n"
-		, demux[0].ts_packet_c, demux[0].sync_err
-		, demux[0].sync_err_set, demux[0].malformed_packet_c);
-
-	for (i = 0; i < 8192; i++) {
-		if (demux[0].pids[i].count > 0)
-			print_log(NULL, "PID : %d, TOT_PKT : %d\
-							, DISCONTINUITY : %d \n"
-			, i, demux[0].pids[i].count
-			, demux[0].pids[i].discontinuity);
-	}
-	return 0;
+	mutex_lock(&d->fifo_lock);
+	kfifo_reset(&d->fifo);
+	mutex_unlock(&d->fifo_lock);
 }
 
-int put_ts_packet(int no, unsigned char *packet, int sz)
+static int fc8300_power_on(struct fc8300 *d)
 {
-	unsigned char *p;
-	int transport_error_indicator, pid, payload_unit_start_indicator;
-	int continuity_counter, last_continuity_counter;
-	int i;
-	if ((sz % 188)) {
-		print_log(NULL, "L : %d", sz);
-	} else {
-		for (i = 0; i < sz; i += 188) {
-			p = packet + i;
+	int ret;
 
-			pid = ((p[1] & 0x1f) << 8) + p[2];
-
-			demux[no].ts_packet_c++;
-			if (!is_sync(packet + i)) {
-				print_log(NULL, "S     ");
-				demux[no].sync_err++;
-				if (0x80 == (p[1] & 0x80))
-					demux[no].sync_err_set++;
-				print_log(NULL, "0x%x, 0x%x, 0x%x, 0x%x \n"
-					, *p, *(p+1),  *(p+2), *(p+3));
-				continue;
-			}
-
-			transport_error_indicator = (p[1] & 0x80) >> 7;
-			if (1 == transport_error_indicator) {
-				demux[no].malformed_packet_c++;
-				continue;
-			}
-
-			payload_unit_start_indicator = (p[1] & 0x40) >> 6;
-
-			demux[no].pids[pid].count++;
-
-			continuity_counter = p[3] & 0x0f;
-
-			if (demux[no].pids[pid].continuity == -1) {
-				demux[no].pids[pid].continuity
-					= continuity_counter;
-			} else {
-				last_continuity_counter
-					= demux[no].pids[pid].continuity;
-
-				demux[no].pids[pid].continuity
-					= continuity_counter;
-
-				if (((last_continuity_counter + 1) & 0x0f)
-					!= continuity_counter) {
-					demux[no].pids[pid].discontinuity++;
-				}
-			}
-		}
-	}
-	return 0;
-}
-
-
-void create_tspacket_anal(void)
-{
-	int n, i;
-
-	for (n = 0; n < MAX_DEMUX; n++) {
-		memset((void *)&demux[n], 0, sizeof(demux[n]));
-
-		for (i = 0; i < 8192; i++)
-			demux[n].pids[i].continuity = -1;
-	}
-
-}
-#endif
-
-#ifndef BBM_I2C_TSIF
-static u8 isdbt_isr_sig;
-static struct task_struct *isdbt_kthread;
-
-static irqreturn_t isdbt_irq(int irq, void *dev_id)
-{
-	isdbt_isr_sig = 1;
-	wake_up_interruptible(&isdbt_isr_wait);
-	return IRQ_HANDLED;
-}
-#endif
-
-/* 2017-12-01 DTV Mod S */
-//int isdbt_hw_setting(void)
-int isdbt_hw_setting(HANDLE hDevice)
-/* 2017-12-01 DTV Mod E */
-{
-	int err;
-	print_log(0, "isdbt_hw_setting\n");
-
-/* 2017-12-01 DTV Add S */
-#ifndef USE_PM_DRIVER
-	err = gpio_request(GPIO_ISDBT_PWR_EN, "isdbt_en");
-	if (err) {
-		print_log(0, "isdbt_hw_setting: Couldn't request isdbt_en\n");
-		goto gpio_isdbt_en;
-	}
-	gpio_direction_output(GPIO_ISDBT_PWR_EN, 0);
-
-	err = gpio_request(GPIO_ISDBT_RST, "isdbt_rst");
-	if (err) {
-		print_log(0, "isdbt_hw_setting: Couldn't request isdbt_rst\n");
-		goto gpio_isdbt_rst;
-	}
-	gpio_direction_output(GPIO_ISDBT_RST, 0);
-#endif
-/* 2017-12-01 DTV Add E */
-
-#ifndef BBM_I2C_TSIF
-	err = gpio_request(GPIO_ISDBT_IRQ, "isdbt_irq");
-	if (err) {
-		print_log(0, "isdbt_hw_setting: Couldn't request isdbt_irq\n");
-		goto gpio_isdbt_rst;
-	}
-
-	gpio_direction_input(GPIO_ISDBT_IRQ);
-
-/* 2017-12-01 DTV Mod S */
-//	err = request_irq(GPIO_ISDBT_IRQ, isdbt_irq
-//		, IRQF_DISABLED | IRQF_TRIGGER_FALLING, FC8300_NAME, NULL);
-	err = request_irq(gpio_to_irq(GPIO_ISDBT_IRQ), isdbt_irq
-		, IRQF_DISABLED | IRQF_TRIGGER_FALLING, FC8300_NAME, NULL);
-/* 2017-12-01 DTV Mod E */
-
-	if (err < 0) {
-		print_log(0,
-			"isdbt_hw_setting: couldn't request gpio interrupt %d reason(%d)\n"
-			, GPIO_ISDBT_IRQ, err);
-	goto request_isdbt_irq;
-	}
-#endif
-
-	return 0;
-#ifndef BBM_I2C_TSIF
-request_isdbt_irq:
-	gpio_free(GPIO_ISDBT_IRQ);
-#endif
-gpio_isdbt_rst:
-/* 2017-12-01 DTV Add S */
-#ifndef USE_PM_DRIVER
-	gpio_free(GPIO_ISDBT_PWR_EN);
-gpio_isdbt_en:
-#endif
-/* 2017-12-01 DTV Add E */
-	return err;
-}
-
-/*POWER_ON & HW_RESET & INTERRUPT_CLEAR */
-void isdbt_hw_init(void)
-{
-	mutex_lock(&driver_mode_lock);
-	print_log(0, "isdbt_hw_init\n");
-
-/* 2017-12-01 DTV Add S */
-#ifndef USE_PM_DRIVER
-	gpio_set_value(GPIO_ISDBT_RST, 0);
-	gpio_set_value(GPIO_ISDBT_PWR_EN, 1);
-/* 2017-12-01 DTV Add S */
-	/* LDO stabilization wait*/
-	mdelay(11);		/* margin 1ms*/
-/* 2017-12-01 DTV Add E */
-	mdelay(5);
-	gpio_set_value(GPIO_ISDBT_RST, 1);
-	mdelay(5);
-#endif
-/* 2017-12-01 DTV Add E */
-
-	driver_mode = ISDBT_POWERON;
-	mutex_unlock(&driver_mode_lock);
-}
-
-/*POWER_OFF */
-void isdbt_hw_deinit(void)
-{
-	mutex_lock(&driver_mode_lock);
-	print_log(0, "isdbt_hw_deinit\n");
-
-/* 2017-12-01 DTV Add S */
-#ifndef USE_PM_DRIVER
-/* 2017-12-01 DTV Mod S */
-//	gpio_set_value(GPIO_ISDBT_PWR_EN, 0);
-//	gpio_set_value(GPIO_ISDBT_RST, 0);
-	mdelay(6);		/* margin 1ms*/
-	gpio_set_value(GPIO_ISDBT_RST, 0);
-	mdelay(6);		/* margin 1ms*/
-	gpio_set_value(GPIO_ISDBT_PWR_EN, 0);
-/* 2017-12-01 DTV Mod E */
-#endif
-/* 2017-12-01 DTV Add E */
-
-	driver_mode = ISDBT_POWEROFF;
-	mutex_unlock(&driver_mode_lock);
-}
-
-int data_callback(ulong hDevice, u8 bufid, u8 *data, int len)
-{
-	struct ISDBT_INIT_INFO_T *hInit;
-	struct list_head *temp;
-	hInit = (struct ISDBT_INIT_INFO_T *)hDevice;
-
-	list_for_each(temp, &(hInit->hHead))
-	{
-		struct ISDBT_OPEN_INFO_T *hOpen;
-
-		hOpen = list_entry(temp, struct ISDBT_OPEN_INFO_T, hList);
-
-		if (hOpen->isdbttype == TS_TYPE) {
-			mutex_lock(&ringbuffer_lock);
-			if (fci_ringbuffer_free(&hOpen->RingBuffer) < len) {
-				/*print_log(hDevice, "f"); */
-				/* return 0 */;
-				FCI_RINGBUFFER_SKIP(&hOpen->RingBuffer, len);
-			}
-
-			fci_ringbuffer_write(&hOpen->RingBuffer, data, len);
-
-			wake_up_interruptible(&(hOpen->RingBuffer.queue));
-
-			mutex_unlock(&ringbuffer_lock);
-#ifdef FEATURE_TS_CHECK
-			if (!(len%188)) {
-				put_ts_packet(0, data, len);
-				check_cnt_size += len;
-
-				if (check_cnt_size > 188*320*40) {
-					print_pkt_log();
-					check_cnt_size = 0;
-				}
-			}
-#endif
-			
-		}
-	}
-	return 0;
-}
-
-
-#ifndef BBM_I2C_TSIF
-static int isdbt_thread(void *hDevice)
-{
-	struct ISDBT_INIT_INFO_T *hInit = (struct ISDBT_INIT_INFO_T *)hDevice;
-
-	set_user_nice(current, -20);
-
-	print_log(hInit, "isdbt_kthread enter\n");
-
-	bbm_com_ts_callback_register((ulong)hInit, data_callback);
-
-	while (1) {
-		wait_event_interruptible(isdbt_isr_wait,
-			isdbt_isr_sig || kthread_should_stop());
-
-		mutex_lock(&driver_mode_lock);
-		if (driver_mode == ISDBT_POWERON)
-			bbm_com_isr(hInit);
-		mutex_unlock(&driver_mode_lock);
-
-		isdbt_isr_sig = 0;
-
-		if (kthread_should_stop())
-			break;
-	}
-
-	bbm_com_ts_callback_deregister();
-
-	print_log(hInit, "isdbt_kthread exit\n");
-
-	return 0;
-}
-#endif
-
-const struct file_operations isdbt_fops = {
-	.owner		= THIS_MODULE,
-	.unlocked_ioctl		= isdbt_ioctl,
-	.open		= isdbt_open,
-	.read		= isdbt_read,
-	.release	= isdbt_release,
-};
-
-static struct miscdevice fc8300_misc_device = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name = FC8300_NAME,
-	.fops = &isdbt_fops,
-};
-
-int isdbt_open(struct inode *inode, struct file *filp)
-{
-	struct ISDBT_OPEN_INFO_T *hOpen;
-
-	print_log(hInit, "isdbt open\n");
-
-	hOpen = &hOpen_Val;
-	hOpen->buf = &static_ringbuffer[0];
-	hOpen->isdbttype = 0;
-
-	if (list_empty(&(hInit->hHead)))
-		list_add(&(hOpen->hList), &(hInit->hHead));
-
-	hOpen->hInit = (HANDLE *)hInit;
-
-	if (hOpen->buf == NULL) {
-		print_log(hInit, "ring buffer malloc error\n");
-		return -ENOMEM;
-	}
-
-	fci_ringbuffer_init(&hOpen->RingBuffer, hOpen->buf, RING_BUFFER_SIZE);
-
-	filp->private_data = hOpen;
-
-	return 0;
-}
-
-ssize_t isdbt_read(struct file *filp, char *buf, size_t count, loff_t *f_pos)
-{
-	s32 avail;
-	s32 non_blocking = filp->f_flags & O_NONBLOCK;
-	struct ISDBT_OPEN_INFO_T *hOpen
-		= (struct ISDBT_OPEN_INFO_T *)filp->private_data;
-	struct fci_ringbuffer *cibuf = &hOpen->RingBuffer;
-	ssize_t len, read_len = 0;
-
-	if (!cibuf->data || !count)	{
-		/*print_log(hInit, " return 0\n"); */
+	if (d->powered)
 		return 0;
-	}
 
-	if (non_blocking && (fci_ringbuffer_empty(cibuf)))	{
-//		print_log(hInit, "return EWOULDBLOCK\n");
-		return -EWOULDBLOCK;
-	}
+	ret = regulator_enable(d->rf);
+	if (ret)
+		return ret;
 
-	if (wait_event_interruptible(cibuf->queue,
-		!fci_ringbuffer_empty(cibuf))) {
-		print_log(hInit, "return ERESTARTSYS\n");
-		return -ERESTARTSYS;
-	}
+	gpiod_set_value_cansleep(d->reset, 1);
+	gpiod_set_value_cansleep(d->enable, 1);
+	usleep_range(16000, 17000);
+	gpiod_set_value_cansleep(d->reset, 0);
+	usleep_range(5000, 6000);
 
-	mutex_lock(&ringbuffer_lock);
+	d->powered = true;
+	enable_irq(d->spi->irq);
 
-	avail = fci_ringbuffer_avail(cibuf);
-
-	if (count >= avail)
-		len = avail;
-	else
-		len = count - (count % 188);
-
-	read_len = fci_ringbuffer_read_user(cibuf, buf, len);
-
-	mutex_unlock(&ringbuffer_lock);
-
-//isizk debug
-//	print_log(hInit, "isdbt_read() -E read_len = %d \n", read_len);
-//isizk debug
-
-	return read_len;
-}
-
-int isdbt_release(struct inode *inode, struct file *filp)
-{
-	struct ISDBT_OPEN_INFO_T *hOpen;
-
-	print_log(hInit, "isdbt_release\n");
-	isdbt_hw_deinit();
-
-	hOpen = filp->private_data;
-
-	hOpen->isdbttype = 0;
-	if (!list_empty(&(hInit->hHead)))
-		list_del(&(hOpen->hList));
 	return 0;
 }
 
-
-#ifndef BBM_I2C_TSIF
-void isdbt_isr_check(HANDLE hDevice)
+static void fc8300_power_off(struct fc8300 *d)
 {
-	u8 isr_time = 0;
+	if (!d->powered)
+		return;
 
-	bbm_com_write(hDevice, DIV_BROADCAST, BBM_BUF_ENABLE, 0x00);
+	/* The handler may be waiting for the lock, it checks powered then */
+	disable_irq_nosync(d->spi->irq);
+	d->powered = false;
+	d->ready = false;
+	d->selected = false;
+	d->streaming = false;
 
-	while (isr_time < 10) {
-		if (!isdbt_isr_sig)
-			break;
+	usleep_range(6000, 7000);
+	gpiod_set_value_cansleep(d->reset, 1);
+	usleep_range(6000, 7000);
+	gpiod_set_value_cansleep(d->enable, 0);
+	regulator_disable(d->rf);
 
-		msWait(10);
-		isr_time++;
-	}
-
-}
-#endif
-
-long isdbt_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
-{
-	s32 res = BBM_NOK;
-	s32 err = 0;
-	s32 size = 0;
-	struct ISDBT_OPEN_INFO_T *hOpen;
-
-	struct ioctl_info info;
-
-	if (_IOC_TYPE(cmd) != IOCTL_MAGIC)
-		return -EINVAL;
-	if (_IOC_NR(cmd) >= IOCTL_MAXNR)
-		return -EINVAL;
-
-	hOpen = filp->private_data;
-
-	size = _IOC_SIZE(cmd);
-	if (size > sizeof(struct ioctl_info))
-		size = sizeof(struct ioctl_info);
-	switch (cmd) {
-	case IOCTL_ISDBT_RESET:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_reset(hInit, (u16)info.buff[0]);
-#ifdef FC8300_DEBUG
-		print_log(hInit, "[FC8300] IOCTL_ISDBT_RESET\n");
-#endif
-		break;
-	case IOCTL_ISDBT_INIT:
-		res = bbm_com_i2c_init(hInit, FCI_HPI_TYPE);
-
-		res |= bbm_com_probe(hInit, DIV_BROADCAST);
-
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_INIT %d\n", BBM_XTAL_FREQ);
-#endif
-		if (res) {
-			print_log(hInit, "FC8300 Initialize Fail\n");
-			break;
-		}
-		res |= bbm_com_init(hInit, DIV_BROADCAST);
-#ifdef FC8300_DEBUG
-		print_log(hInit, "[FC8300] IOCTL_ISDBT_INIT res %d\n", res);
-#endif
-		break;
-	case IOCTL_ISDBT_BYTE_READ:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_byte_read(hInit, (u16)info.buff[1]
-			, (u16)info.buff[0], (u8 *)(&info.buff[2]));
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_BYTE_READ [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[1], (u16)info.buff[0], (u8)info.buff[2]);
-#endif
-		err |= copy_to_user((void *)arg, (void *)&info, size);
-		break;
-	case IOCTL_ISDBT_WORD_READ:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_word_read(hInit, (u16)info.buff[1]
-			, (u16)info.buff[0], (u16 *)(&info.buff[2]));
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_WORD_READ [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[1], (u16)info.buff[0], (u16)info.buff[2]);
-#endif
-		err |= copy_to_user((void *)arg, (void *)&info, size);
-		break;
-	case IOCTL_ISDBT_LONG_READ:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_long_read(hInit, (u16)info.buff[1]
-			, (u16)info.buff[0], (u32 *)(&info.buff[2]));
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_LONG_READ [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[1], (u16)info.buff[0], (u32)info.buff[2]);
-#endif
-		err |= copy_to_user((void *)arg, (void *)&info, size);
-		break;
-	case IOCTL_ISDBT_BULK_READ:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_bulk_read(hInit, (u16)info.buff[1]
-			, (u16)info.buff[0], (u8 *)(&info.buff[3])
-			, info.buff[2]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_BULK_READ [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[1], (u16)info.buff[0], info.buff[2]);
-#endif
-		err |= copy_to_user((void *)arg, (void *)&info, size);
-		break;
-	case IOCTL_ISDBT_BYTE_WRITE:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_byte_write(hInit, (u16)info.buff[2]
-			, (u16)info.buff[0], (u8)info.buff[1]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_BYTE_WRITE [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[2], (u16)info.buff[0], info.buff[1]);
-#endif
-		break;
-	case IOCTL_ISDBT_WORD_WRITE:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_word_write(hInit, (u16)info.buff[2]
-			, (u16)info.buff[0], (u16)info.buff[1]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_WORD_WRITE [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[2], (u16)info.buff[0], info.buff[1]);
-#endif
-		break;
-	case IOCTL_ISDBT_LONG_WRITE:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_long_write(hInit, (u16)info.buff[2]
-			, (u16)info.buff[0]
-			, (u32)info.buff[1]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_LONG_WRITE [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[2], (u16)info.buff[0], info.buff[1]);
-#endif
-		break;
-	case IOCTL_ISDBT_BULK_WRITE:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_bulk_write(hInit, (u16)info.buff[2]
-			, (u16)info.buff[0], (u8 *)(&info.buff[3])
-			, info.buff[1]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_BULK_WRITE [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[2], (u16)info.buff[0], info.buff[1]);
-#endif
-		break;
-	case IOCTL_ISDBT_TUNER_READ:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_tuner_read(hInit, (u16)info.buff[3]
-			, (u8)info.buff[0], (u8)info.buff[1]
-			,  (u8 *)(&info.buff[4]), (u8)info.buff[2]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_TUNER_READ [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[3], (u16)info.buff[0], info.buff[4]);
-#endif
-		err |= copy_to_user((void *)arg, (void *)&info, size);
-		break;
-	case IOCTL_ISDBT_TUNER_WRITE:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_tuner_write(hInit, (u16)info.buff[3]
-			, (u8)info.buff[0], (u8)info.buff[1]
-			, (u8 *)(&info.buff[4]), (u8)info.buff[2]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_TUNER_WRITE [0x%x][0x%x][0x%x]\n"
-		, (u16)info.buff[3], (u16)info.buff[0], info.buff[4]);
-#endif
-		break;
-	case IOCTL_ISDBT_TUNER_SET_FREQ:
-		{
-			u32 f_rf;
-			u8 subch;
-			err = copy_from_user((void *)&info, (void *)arg, size);
-
-			f_rf = (u32)info.buff[0];
-			subch = (u8)info.buff[1];
-#ifndef BBM_I2C_TSIF
-			isdbt_isr_check(hInit);
-#endif
-			res = bbm_com_tuner_set_freq(hInit
-				, (u16)info.buff[2], f_rf, subch);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_TUNER_SET_FREQ [0x%x][%d][0x%x]\n"
-		, (u16)info.buff[2], f_rf, subch);
-#endif
-#ifndef BBM_I2C_TSIF
-			mutex_lock(&ringbuffer_lock);
-			fci_ringbuffer_flush(&hOpen->RingBuffer);
-			mutex_unlock(&ringbuffer_lock);
-			bbm_com_write(hInit
-				, DIV_BROADCAST, BBM_BUF_ENABLE, 0x01);
-#endif
-		}
-		break;
-	case IOCTL_ISDBT_TUNER_SELECT:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_tuner_select(hInit, (u16)info.buff[2]
-			, (u32)info.buff[0], (u32)info.buff[1]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_TUNER_SELECT [0x%x][%d][0x%x]\n"
-		, (u16)info.buff[2], (u32)info.buff[0], (u32)info.buff[1]);
-#endif
-		break;
-	case IOCTL_ISDBT_TS_START:
-#ifdef FEATURE_TS_CHECK
-				create_tspacket_anal();
-				check_cnt_size = 0;
-#endif
-		
-		hOpen->isdbttype = TS_TYPE;
-#ifdef FC8300_DEBUG
-		print_log(hInit, "[FC8300] IOCTL_ISDBT_TS_START\n");
-#endif
-		break;
-	case IOCTL_ISDBT_TS_STOP:
-		hOpen->isdbttype = 0;
-#ifdef FC8300_DEBUG
-		print_log(hInit, "[FC8300] IOCTL_ISDBT_TS_STOP\n");
-#endif
-		break;
-	case IOCTL_ISDBT_POWER_ON:
-		isdbt_hw_init();
-#ifdef FC8300_DEBUG
-		print_log(hInit, "[FC8300] IOCTL_ISDBT_POWER_ON\n");
-#endif
-		break;
-	case IOCTL_ISDBT_POWER_OFF:
-		isdbt_hw_deinit();
-#ifdef FC8300_DEBUG
-		print_log(hInit, "[FC8300] IOCTL_ISDBT_POWER_OFF\n");
-#endif
-		break;
-	case IOCTL_ISDBT_SCAN_STATUS:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_scan_status(hInit, (u16)info.buff[0]);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_SCAN_STATUS [0x%x],res=0x%x\n"
-		, (u16)info.buff[0], res);
-#endif
-		break;
-	case IOCTL_ISDBT_TUNER_GET_RSSI:
-		err = copy_from_user((void *)&info, (void *)arg, size);
-		res = bbm_com_tuner_get_rssi(hInit
-			, (u16)info.buff[0], (s32 *)&info.buff[1]);
-		err |= copy_to_user((void *)arg, (void *)&info, size);
-#ifdef FC8300_DEBUG
-		print_log(hInit
-		, "[FC8300] IOCTL_ISDBT_TUNER_GET_RSSI [0x%x][%d]\n"
-		, (u16)info.buff[0], info.buff[1]);
-#endif
-		break;
-
-	case IOCTL_ISDBT_DEINIT:
-		res = bbm_com_deinit(hInit, DIV_BROADCAST);
-#ifdef FC8300_DEBUG
-		print_log(hInit, "[FC8300] IOCTL_ISDBT_DEINIT\n");
-#endif
-		break;
-
-	default:
-		print_log(hInit, "isdbt ioctl error!\n");
-		res = BBM_NOK;
-		break;
-	}
-
-	if (err < 0) {
-		print_log(hInit, "copy to/from user fail : %d", err);
-		res = BBM_NOK;
-	}
-	return res;
+	wake_up_interruptible(&d->wait);
 }
 
-/* 2017-12-01 DTV Add S */
-static int fc8300_dt_init(void)
+/* The registers count in units of 2 bytes, and the chip interrupts at half */
+static void fc8300_set_block(struct fc8300 *d, u32 packets)
 {
-	struct device_node *np;
+	d->block = packets * TS_PACKET;
+	bbm_word_write(d->spi, DIV_BROADCAST, BBM_BUF_TS0_START, TS0_BUF_START);
+	bbm_word_write(d->spi, DIV_BROADCAST, BBM_BUF_TS0_END,
+		       TS0_BUF_START + d->block - 1);
+	bbm_word_write(d->spi, DIV_BROADCAST, BBM_BUF_TS0_THR,
+		       d->block / 2 - 1);
+}
 
-	np = of_find_compatible_node(NULL, NULL,
-		fc8300_match_table[0].compatible);
-	if (!np)
+static int fc8300_select(struct fc8300 *d, u32 product, u32 broadcast)
+{
+	bool oneseg = broadcast == ISDBT_1SEG;
+
+	if (!d->ready)
+		return -ENODEV;
+	if (product != FC8300_TUNER || broadcast > ISDBT_CATV_1SEG)
+		return -EINVAL;
+
+	bbm_write(d->spi, DIV_BROADCAST, BBM_BUF_ENABLE, 0x00);
+	fc8300_set_block(d, oneseg ? clamp(oneseg_packets, 8U, 320U) : 320);
+	if (tuner_select(d->spi, DIV_BROADCAST, product, broadcast))
+		return -EIO;
+	d->selected = true;
+
+	return 0;
+}
+
+static int fc8300_tune(struct fc8300 *d, u32 freq, u8 subch)
+{
+	u8 status;
+	int ret;
+
+	if (!d->selected)
 		return -ENODEV;
 
-	enable_gpio = of_get_named_gpio(np, "enable-gpio", 0);
-	if (!gpio_is_valid(enable_gpio)) {
-		print_log(hInit, "isdbt error getting enable_gpio\n");
-		return -EINVAL;
-	}
+	bbm_write(d->spi, DIV_BROADCAST, BBM_BUF_ENABLE, 0x00);
+	ret = tuner_set_freq(d->spi, DIV_BROADCAST, freq, subch);
 
-	reset_gpio = of_get_named_gpio(np, "reset-gpio", 0);
-	if (!gpio_is_valid(reset_gpio)) {
-		print_log(hInit, "isdbt error getting reset_gpio\n");
-		return -EINVAL;
-	}
+	/* Nothing of the previous channel may reach the reader */
+	if (!bbm_read(d->spi, DIV_MASTER, BBM_BUF_STATUS_CLEAR, &status))
+		bbm_write(d->spi, DIV_MASTER, BBM_BUF_STATUS_CLEAR, status);
+	fc8300_flush(d);
+	bbm_write(d->spi, DIV_BROADCAST, BBM_BUF_ENABLE, 0x01);
 
-	irq_gpio = of_get_named_gpio(np, "irq-gpio", 0);
-	if (!gpio_is_valid(irq_gpio)) {
-		print_log(hInit, "isdbt error getting irq_gpio\n");
-		return -EINVAL;
-	}
-
-/* 2017-12-01 DTV Add S */
-#ifdef FC8300_DEBUG
-	print_log(hInit, "enable_gpio = 0x%x(%d)\n",enable_gpio,enable_gpio);
-	print_log(hInit, "reset_gpio  = 0x%x(%d)\n",reset_gpio,reset_gpio);
-	print_log(hInit, "irq_gpio    = 0x%x(%d)\n",irq_gpio,irq_gpio);
-#endif
-/* 2017-12-01 DTV Add E */
-
-	return 0;
+	return ret ? -EIO : 0;
 }
-/* 2017-12-01 DTV Add E */
 
-int isdbt_init(void)
+static int fc8300_get_status(struct fc8300 *d, u32 *status)
 {
-	s32 res;
+	u8 detect, sync, cfs, valid;
+	u16 tmcc;
 
-	print_log(hInit, "isdbt_init 20150918\n");
+	*status = 0;
+	if (!d->selected)
+		return -ENODEV;
 
-	res = misc_register(&fc8300_misc_device);
+	if (bbm_read(d->spi, DIV_MASTER, 0x3025, &detect) ||
+	    bbm_read(d->spi, DIV_MASTER, 0x3026, &sync))
+		return -EIO;
 
-	if (res < 0) {
-		print_log(hInit, "isdbt init fail : %d\n", res);
-		return res;
+	if (detect & 0x01)
+		*status |= ISDBT_STATUS_AGC_LOCK;
+
+	/* The detection has finished */
+	if (detect & 0x08)
+		*status |= detect & 0x04 ? ISDBT_STATUS_OFDM :
+					   ISDBT_STATUS_NO_OFDM;
+
+	/* The coarse frequency search has finished */
+	if (detect & 0x40) {
+		if (bbm_read(d->spi, DIV_MASTER, 0x2023, &cfs))
+			return -EIO;
+		if (cfs & 0x01)
+			*status |= ISDBT_STATUS_NO_OFDM;
 	}
 
-/* 2017-12-01 DTV Del S */
-//	isdbt_hw_setting();
-/* 2017-12-01 DTV Del S */
-
-	hInit = kmalloc(sizeof(struct ISDBT_INIT_INFO_T), GFP_KERNEL);
-
-/* 2017-12-01 DTV Add S */
-	res = fc8300_dt_init();
-	if (res) {
-		misc_deregister(&fc8300_misc_device);
-		return res;
+	if (sync & 0x02) {
+		if (bbm_word_read(d->spi, DIV_MASTER, 0x4113, &tmcc) ||
+		    bbm_read(d->spi, DIV_MASTER, 0x50c5, &valid))
+			return -EIO;
+		*status |= ISDBT_STATUS_TMCC_LOCK;
+		if (tmcc & 0x0008)
+			*status |= ISDBT_STATUS_PARTIAL;
+		if (valid)
+			*status |= ISDBT_STATUS_TS_VALID;
 	}
-	isdbt_hw_setting(hInit);
-/* 2017-12-01 DTV Add E */
-
-#if defined(BBM_I2C_TSIF) || defined(BBM_I2C_SPI)
-	res = bbm_com_hostif_select(hInit, BBM_I2C);
-#else
-	res = bbm_com_hostif_select(hInit, BBM_SPI);
-#endif
-
-	if (res)
-		print_log(hInit, "isdbt host interface select fail!\n");
-
-#ifndef BBM_I2C_TSIF
-	if (!isdbt_kthread)	{
-		print_log(hInit, "kthread run\n");
-		isdbt_kthread = kthread_run(isdbt_thread
-			, (void *)hInit, "isdbt_thread");
-	}
-#endif
-
-	INIT_LIST_HEAD(&(hInit->hHead));
 
 	return 0;
 }
 
-void isdbt_exit(void)
+static irqreturn_t fc8300_irq(int irq, void *data)
 {
-	print_log(hInit, "isdbt isdbt_exit\n");
+	struct fc8300 *d = data;
+	u8 status;
+	int i;
 
-	isdbt_hw_deinit();
+	mutex_lock(&d->lock);
+	/* A block that completes during the first read raises no new edge */
+	for (i = 0; i < 2 && d->selected; i++) {
+		if (bbm_read(d->spi, DIV_MASTER, BBM_BUF_STATUS_CLEAR,
+			     &status) || !status)
+			break;
+		bbm_write(d->spi, DIV_MASTER, BBM_BUF_STATUS_CLEAR, status);
 
-#ifndef BBM_I2C_TSIF
-	free_irq((GPIO_ISDBT_IRQ), NULL);
-	gpio_free(GPIO_ISDBT_IRQ);
-#endif
+		if (status != 0x01 ||
+		    bbm_data(d->spi, DIV_MASTER, BBM_TS0_DATA, d->ts, d->block))
+			continue;
+		if (!d->streaming)
+			continue;
 
-/* 2017-12-01 DTV Add S */
-#ifndef USE_PM_DRIVER
-	gpio_free(GPIO_ISDBT_RST);
-	gpio_free(GPIO_ISDBT_PWR_EN);
-#endif
-/* 2017-12-01 DTV Add E */
+		mutex_lock(&d->fifo_lock);
+		if (kfifo_avail(&d->fifo) >= d->block)
+			kfifo_in(&d->fifo, d->ts, d->block);
+		else
+			dev_warn_ratelimited(&d->spi->dev,
+					     "nobody reads, dropping data\n");
+		mutex_unlock(&d->fifo_lock);
+		wake_up_interruptible(&d->wait);
+	}
+	mutex_unlock(&d->lock);
 
-#ifndef BBM_I2C_TSIF
-	if (isdbt_kthread)
-		kthread_stop(isdbt_kthread);
-
-	isdbt_kthread = NULL;
-#endif
-
-	bbm_com_hostif_deselect(hInit);
-
-	if (hInit != NULL)
-		kfree(hInit);
-
-	misc_deregister(&fc8300_misc_device);
-
+	return IRQ_HANDLED;
 }
 
-module_init(isdbt_init);
-module_exit(isdbt_exit);
+static int fc8300_open(struct inode *inode, struct file *filp)
+{
+	/* misc_open() has set this to the miscdevice */
+	struct fc8300 *d = container_of(filp->private_data, struct fc8300,
+					misc);
 
+	if (test_and_set_bit(0, &d->in_use))
+		return -EBUSY;
+
+	fc8300_flush(d);
+	filp->private_data = d;
+
+	return nonseekable_open(inode, filp);
+}
+
+static int fc8300_release(struct inode *inode, struct file *filp)
+{
+	struct fc8300 *d = filp->private_data;
+
+	mutex_lock(&d->lock);
+	fc8300_power_off(d);
+	mutex_unlock(&d->lock);
+	clear_bit(0, &d->in_use);
+
+	return 0;
+}
+
+static ssize_t fc8300_read(struct file *filp, char __user *buf, size_t count,
+			   loff_t *pos)
+{
+	struct fc8300 *d = filp->private_data;
+	unsigned int copied;
+	int ret;
+
+	count -= count % TS_PACKET;
+	if (!count)
+		return -EINVAL;
+
+	if (kfifo_is_empty(&d->fifo) && READ_ONCE(d->streaming) &&
+	    filp->f_flags & O_NONBLOCK)
+		return -EAGAIN;
+
+	ret = wait_event_interruptible(d->wait, !kfifo_is_empty(&d->fifo) ||
+						!READ_ONCE(d->streaming));
+	if (ret)
+		return ret;
+
+	mutex_lock(&d->fifo_lock);
+	ret = kfifo_to_user(&d->fifo, buf, count, &copied);
+	mutex_unlock(&d->fifo_lock);
+
+	return ret ? ret : copied;
+}
+
+static __poll_t fc8300_poll(struct file *filp, poll_table *wait)
+{
+	struct fc8300 *d = filp->private_data;
+	__poll_t mask = 0;
+
+	poll_wait(filp, &d->wait, wait);
+	if (!kfifo_is_empty(&d->fifo))
+		mask |= EPOLLIN | EPOLLRDNORM;
+	if (!READ_ONCE(d->streaming))
+		mask |= EPOLLHUP;
+
+	return mask;
+}
+
+static long fc8300_ioctl_locked(struct fc8300 *d, unsigned int cmd,
+				struct ioctl_info *info)
+{
+	switch (cmd) {
+	case IOCTL_ISDBT_POWER_ON:
+		return fc8300_power_on(d);
+	case IOCTL_ISDBT_POWER_OFF:
+		fc8300_power_off(d);
+		return 0;
+	case IOCTL_ISDBT_INIT:
+		if (!d->powered)
+			return -ENODEV;
+		if (fc8300_probe(d->spi, DIV_MASTER)) {
+			dev_err(&d->spi->dev, "the chip does not answer\n");
+			return -ENXIO;
+		}
+		if (fc8300_init(d->spi, DIV_BROADCAST))
+			return -EIO;
+		d->ready = true;
+		return 0;
+	case IOCTL_ISDBT_DEINIT:
+		if (d->ready)
+			fc8300_deinit(d->spi, DIV_BROADCAST);
+		d->ready = false;
+		d->selected = false;
+		return 0;
+	case IOCTL_ISDBT_TUNER_SELECT:
+		return fc8300_select(d, info->buff[0], info->buff[1]);
+	case IOCTL_ISDBT_TUNER_SET_FREQ:
+		return fc8300_tune(d, info->buff[0], info->buff[1]);
+	case IOCTL_ISDBT_TS_START:
+		if (!d->selected)
+			return -ENODEV;
+		fc8300_flush(d);
+		d->streaming = true;
+		return 0;
+	case IOCTL_ISDBT_TS_STOP:
+		d->streaming = false;
+		wake_up_interruptible(&d->wait);
+		return 0;
+	case IOCTL_ISDBT_TUNER_GET_RSSI:
+		if (!d->selected)
+			return -ENODEV;
+		return tuner_get_rssi(d->spi, DIV_MASTER,
+				      (s32 *)&info->buff[1]) ? -EIO : 0;
+	case IOCTL_ISDBT_GET_STATUS:
+		return fc8300_get_status(d, &info->size);
+	default:
+		return -ENOTTY;
+	}
+}
+
+static long fc8300_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct fc8300 *d = filp->private_data;
+	void __user *user = (void __user *)arg;
+	struct ioctl_info info = {};
+	size_t size = _IOC_SIZE(cmd);
+	long ret;
+
+	if (size > sizeof(info))
+		return -ENOTTY;
+	if (_IOC_DIR(cmd) & _IOC_WRITE && copy_from_user(&info, user, size))
+		return -EFAULT;
+
+	mutex_lock(&d->lock);
+	ret = fc8300_ioctl_locked(d, cmd, &info);
+	mutex_unlock(&d->lock);
+
+	if (!ret && _IOC_DIR(cmd) & _IOC_READ &&
+	    copy_to_user(user, &info, size))
+		return -EFAULT;
+
+	return ret;
+}
+
+static const struct file_operations fc8300_fops = {
+	.owner		= THIS_MODULE,
+	.open		= fc8300_open,
+	.release	= fc8300_release,
+	.read		= fc8300_read,
+	.poll		= fc8300_poll,
+	.unlocked_ioctl	= fc8300_ioctl,
+	.compat_ioctl	= fc8300_ioctl,
+	.llseek		= no_llseek,
+};
+
+static int fc8300_spi_probe(struct spi_device *spi)
+{
+	struct device *dev = &spi->dev;
+	struct fc8300 *d;
+	u32 xtal;
+	int ret;
+
+	/* The register tables are built for one crystal */
+	ret = of_property_read_u32(dev->of_node, "fci,xtal-khz", &xtal);
+	if (ret || xtal != BBM_XTAL_FREQ) {
+		dev_err(dev, "only a crystal of %d kHz is supported\n",
+			BBM_XTAL_FREQ);
+		return -EINVAL;
+	}
+	if (spi->irq <= 0)
+		return dev_err_probe(dev, spi->irq ? spi->irq : -EINVAL,
+				     "no interrupt\n");
+
+	d = devm_kzalloc(dev, sizeof(*d), GFP_KERNEL);
+	if (!d)
+		return -ENOMEM;
+
+	d->spi = spi;
+	mutex_init(&d->lock);
+	mutex_init(&d->fifo_lock);
+	init_waitqueue_head(&d->wait);
+	spi_set_drvdata(spi, d);
+
+	d->rf = devm_regulator_get(dev, "rf");
+	if (IS_ERR(d->rf))
+		return dev_err_probe(dev, PTR_ERR(d->rf), "no RF supply\n");
+	ret = regulator_set_load(d->rf, RF_LOAD_UA);
+	if (ret < 0)
+		return ret;
+
+	d->enable = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
+	if (IS_ERR(d->enable))
+		return dev_err_probe(dev, PTR_ERR(d->enable), "no enable GPIO\n");
+	d->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(d->reset))
+		return dev_err_probe(dev, PTR_ERR(d->reset), "no reset GPIO\n");
+
+	ret = fc8300_spi_init(spi);
+	if (ret)
+		return ret;
+	d->ts = devm_kmalloc(dev, FC8300_MAX_DATA, GFP_KERNEL);
+	if (!d->ts)
+		return -ENOMEM;
+
+	/* Only while the chip has power */
+	irq_set_status_flags(spi->irq, IRQ_NOAUTOEN);
+	ret = devm_request_threaded_irq(dev, spi->irq, NULL, fc8300_irq,
+					IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
+					"fc8300", d);
+	if (ret)
+		return ret;
+
+	ret = kfifo_alloc(&d->fifo, TS_FIFO_SIZE, GFP_KERNEL);
+	if (ret)
+		return ret;
+
+	d->misc.minor = MISC_DYNAMIC_MINOR;
+	d->misc.name = "isdbt";
+	d->misc.fops = &fc8300_fops;
+	d->misc.parent = dev;
+	ret = misc_register(&d->misc);
+	if (ret)
+		kfifo_free(&d->fifo);
+
+	return ret;
+}
+
+static const struct of_device_id fc8300_of_match[] = {
+	{ .compatible = "fci,fc8300" },
+	{}
+};
+MODULE_DEVICE_TABLE(of, fc8300_of_match);
+
+static struct spi_driver fc8300_driver = {
+	.driver = {
+		.name = "fc8300",
+		.of_match_table = fc8300_of_match,
+		/* An open file refers to the device */
+		.suppress_bind_attrs = true,
+	},
+	.probe = fc8300_spi_probe,
+};
+builtin_driver(fc8300_driver, spi_register_driver);
+
+MODULE_DESCRIPTION("FCI FC8300 ISDB-T receiver");
 MODULE_LICENSE("Dual BSD/GPL");
-

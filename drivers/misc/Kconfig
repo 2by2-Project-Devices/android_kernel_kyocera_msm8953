@@ -655,6 +655,7 @@ source "drivers/misc/cxl/Kconfig"
 source "drivers/misc/ocxl/Kconfig"
 source "drivers/misc/cardreader/Kconfig"
 source "drivers/misc/fpr_FingerprintCard/Kconfig"
+source "drivers/misc/fc8300/Kconfig"
 source "drivers/misc/qrc/Kconfig"
 endmenu
 

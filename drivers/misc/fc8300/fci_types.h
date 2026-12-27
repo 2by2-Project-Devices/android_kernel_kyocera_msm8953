@@ -25,6 +25,8 @@
 #ifndef __FCI_TYPES_H__
 #define __FCI_TYPES_H__
 
+#include <linux/types.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,24 +39,8 @@ extern "C" {
 /* 2017-12-01 DTV Mod E */
 #endif
 
-#define BBM_SPI         1
-#define BBM_I2C         3 /* I2C+TSIF */
-#define BBM_PPI         4 /* EBI2 LCD */
-
-#define s8              signed char
-#define s16             short int
-#define s32             int
-#define u8              unsigned char
-#define u16             unsigned short
-#define u32             unsigned int
-#define ulong           unsigned long
-
 #define TRUE            1
 #define FALSE           0
-
-#ifndef NULL
-#define NULL            0
-#endif
 
 #define BBM_OK          0
 #define BBM_NOK         1

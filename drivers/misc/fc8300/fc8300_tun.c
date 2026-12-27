@@ -39,8 +39,6 @@
 #include "fc8300_regs.h"
 #include "fc8300_tun.h"
 #include "fc8300_tun_table.h"
-#include "fc8300b_tun.h"
-#include "fc8300b_tun_table.h"
 
 #define DRIVER_VERSION         0x32 /* Driver S1_V3p2 */
 #define RFADC_COUNT            3

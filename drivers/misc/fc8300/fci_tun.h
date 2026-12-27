@@ -25,27 +25,20 @@
 #ifndef __FCI_TUN_H__
 #define __FCI_TUN_H__
 
+#include "fci_types.h"
+
 #define CENTER_SUBCH_NUM    0x16
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-enum I2C_TYPE {
-	FCI_HPI_TYPE        = 3
-};
-
 enum PRODUCT_TYPE {
-	FC8300_TUNER        = 8300,
-	FC8300B_TUNER       = 8301
+	FC8300_TUNER        = 8300
 };
 
-extern s32 tuner_ctrl_select(HANDLE handle, DEVICEID devid,
-		enum I2C_TYPE type);
-extern s32 tuner_ctrl_deselect(HANDLE handle, DEVICEID devid);
 extern s32 tuner_select(HANDLE handle, DEVICEID devid,
 		enum PRODUCT_TYPE product, enum BROADCAST_TYPE broadcast);
-extern s32 tuner_deselect(HANDLE handle, DEVICEID devid);
 
 extern s32 tuner_i2c_read(HANDLE handle, DEVICEID devid,
 		u8 addr, u8 alen, u8 *data, u8 len);

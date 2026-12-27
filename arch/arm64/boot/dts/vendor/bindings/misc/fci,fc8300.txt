@@ -1,0 +1,29 @@
+FCI FC8300 ISDB-T receiver
+
+Required properties:
+- compatible: "fci,fc8300"
+- reg: SPI chip select
+- spi-max-frequency: up to 48000000
+- interrupts: falling edge, asserted when a block of packets is ready
+- reset-gpios: resets the chip
+- fci,xtal-khz: frequency of the crystal, only <32000> is supported
+
+Optional properties:
+- enable-gpios: switches the supplies of the chip
+- rf-supply: supply of the RF front end
+
+Example:
+
+	&spi_1 {
+		isdbt@0 {
+			compatible = "fci,fc8300";
+			reg = <0>;
+			spi-max-frequency = <48000000>;
+			interrupt-parent = <&tlmm>;
+			interrupts = <62 IRQ_TYPE_EDGE_FALLING>;
+			enable-gpios = <&tlmm 141 GPIO_ACTIVE_HIGH>;
+			reset-gpios = <&tlmm 7 GPIO_ACTIVE_LOW>;
+			rf-supply = <&pm8953_l22>;
+			fci,xtal-khz = <32000>;
+		};
+	};

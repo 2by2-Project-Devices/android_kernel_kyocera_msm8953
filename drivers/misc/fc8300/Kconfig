@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+config FC8300
+	bool "FCI FC8300 ISDB-T receiver"
+	depends on SPI_MASTER && GPIOLIB && REGULATOR
+	help
+	  Say Y here to enable the FCI FC8300 receiver for Japanese digital
+	  terrestrial television (1seg and full-seg) on SPI. It provides the
+	  transport stream on /dev/isdbt.
+
+	  If unsure, say N.
