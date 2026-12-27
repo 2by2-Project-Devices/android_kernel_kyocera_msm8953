@@ -47,6 +47,12 @@
 /* MPP4 drives the backlight */
 /delete-node/ &cas_therm_default;
 
+/ {
+	aliases {
+		spi1 = &spi_1;
+	};
+};
+
 &secure_mem {
 	size = <0 0x0e000000>;
 };
@@ -226,6 +232,49 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&typec_ssmux_config>;
 	qcom,role-reversal-supported;
+};
+
+&soc {
+	spi_1: spi@78b5000 { /* BLSP1 QUP1 */
+		compatible = "qcom,spi-qup-v2";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		reg-names = "spi_physical", "spi_bam_physical";
+		reg = <0x78b5000 0x600>,
+			<0x7884000 0x1f000>;
+		interrupt-names = "spi_irq", "spi_bam_irq";
+		interrupts = <0 95 IRQ_TYPE_LEVEL_HIGH>,
+				<0 238 IRQ_TYPE_LEVEL_HIGH>;
+		spi-max-frequency = <50000000>;
+		pinctrl-names = "spi_default", "spi_sleep";
+		pinctrl-0 = <&spi1_default &spi1_miso_active &spi1_cs0_active>;
+		pinctrl-1 = <&spi1_sleep &spi1_miso_sleep &spi1_cs0_sleep>;
+		clocks = <&clock_gcc clk_gcc_blsp1_ahb_clk>,
+			<&clock_gcc clk_gcc_blsp1_qup1_spi_apps_clk>;
+		clock-names = "iface_clk", "core_clk";
+		qcom,infinite-mode = <0>;
+		qcom,use-bam;
+		qcom,use-pinctrl;
+		qcom,ver-reg-exists;
+		qcom,bam-consumer-pipe-index = <4>;
+		qcom,bam-producer-pipe-index = <5>;
+		qcom,master-id = <86>;
+
+		/* The audio driver selects its antenna with GPIO 96 */
+		isdbt@0 {
+			compatible = "fci,fc8300";
+			reg = <0>;
+			spi-max-frequency = <48000000>;
+			interrupt-parent = <&tlmm>;
+			interrupts = <62 IRQ_TYPE_EDGE_FALLING>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&isdbt_default>;
+			enable-gpios = <&tlmm 141 GPIO_ACTIVE_HIGH>;
+			reset-gpios = <&tlmm 7 GPIO_ACTIVE_LOW>;
+			rf-supply = <&pm8953_l22>;
+			fci,xtal-khz = <32000>;
+		};
+	};
 };
 
 /* Its pins switch the display supply and reset the TV tuner */

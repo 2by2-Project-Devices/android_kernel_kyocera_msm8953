@@ -52,6 +52,100 @@
 		};
 	};
 
+	/* TV tuner */
+	spi1_default: spi1_default {
+		mux {
+			pins = "gpio0", "gpio3";
+			function = "blsp_spi1";
+		};
+
+		config {
+			pins = "gpio0", "gpio3";
+			drive-strength = <4>;
+			bias-disable;
+		};
+	};
+
+	spi1_miso_active: spi1_miso_active {
+		mux {
+			pins = "gpio1";
+			function = "blsp_spi1";
+		};
+
+		config {
+			pins = "gpio1";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	spi1_cs0_active: spi1_cs0_active {
+		mux {
+			pins = "gpio2";
+			function = "blsp_spi1";
+		};
+
+		config {
+			pins = "gpio2";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	spi1_sleep: spi1_sleep {
+		mux {
+			pins = "gpio0", "gpio3";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio0", "gpio3";
+			drive-strength = <4>;
+			bias-disable;
+			output-low;
+		};
+	};
+
+	spi1_miso_sleep: spi1_miso_sleep {
+		mux {
+			pins = "gpio1";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio1";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+	};
+
+	spi1_cs0_sleep: spi1_cs0_sleep {
+		mux {
+			pins = "gpio2";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio2";
+			drive-strength = <2>;
+			bias-disable;
+			output-high;
+		};
+	};
+
+	isdbt_default: isdbt_default {
+		mux {
+			pins = "gpio7", "gpio141";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio7", "gpio141";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
 	/* Not connected */
 	nc_gpio_config: nc_gpio_config {
 		mux {
