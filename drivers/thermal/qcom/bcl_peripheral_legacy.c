@@ -465,7 +465,7 @@ static irqreturn_t bcl_handle_ibat(int irq, void *data)
 	irq_enabled = perph_data->irq_enabled;
 	mutex_unlock(&perph_data->state_trans_lock);
 
-	if (irq_enabled)
+	if (irq_enabled && !IS_ERR_OR_NULL(perph_data->tz_dev))
 		of_thermal_handle_trip(perph_data->tz_dev);
 
 	return IRQ_HANDLED;
@@ -481,7 +481,7 @@ static irqreturn_t bcl_handle_vbat(int irq, void *data)
 	irq_enabled = perph_data->irq_enabled;
 	mutex_unlock(&perph_data->state_trans_lock);
 
-	if (irq_enabled)
+	if (irq_enabled && !IS_ERR_OR_NULL(perph_data->tz_dev))
 		of_thermal_handle_trip(perph_data->tz_dev);
 
 	return IRQ_HANDLED;
@@ -720,7 +720,7 @@ static void bcl_evaluate_soc(struct work_struct *work)
 		return;
 
 	mutex_lock(&perph_data->state_trans_lock);
-	if (!perph_data->irq_enabled)
+	if (!perph_data->irq_enabled || IS_ERR_OR_NULL(perph_data->tz_dev))
 		goto eval_exit;
 	if (battery_percentage > perph_data->trip_temp)
 		goto eval_exit;
