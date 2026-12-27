@@ -301,7 +301,7 @@ static void *__bpf_map_area_alloc(u64 size, int numa_node, bool mmapable)
 	 * __GFP_RETRY_MAYFAIL to avoid such situations.
 	 */
 
-	const gfp_t gfp = __GFP_NOWARN | __GFP_ZERO | __GFP_ACCOUNT;
+	gfp_t gfp = __GFP_NOWARN | __GFP_ZERO;
 	unsigned int flags = 0;
 	unsigned long align = 1;
 	void *area;
@@ -314,11 +314,18 @@ static void *__bpf_map_area_alloc(u64 size, int numa_node, bool mmapable)
 		BUG_ON(!PAGE_ALIGNED(size));
 		align = SHMLBA;
 		flags = VM_USERMAP;
-	} else if (size <= (PAGE_SIZE << PAGE_ALLOC_COSTLY_ORDER)) {
-		area = kmalloc_node(size, gfp | GFP_USER | __GFP_NORETRY,
-				    numa_node);
-		if (area != NULL)
-			return area;
+	} else {
+		/* PageKmemcg shares its storage with _mapcount, so pages that
+		 * userspace can map must not be accounted.
+		 */
+		gfp |= __GFP_ACCOUNT;
+		if (size <= (PAGE_SIZE << PAGE_ALLOC_COSTLY_ORDER)) {
+			area = kmalloc_node(size,
+					    gfp | GFP_USER | __GFP_NORETRY,
+					    numa_node);
+			if (area != NULL)
+				return area;
+		}
 	}
 
 	return __vmalloc_node_range(size, align, VMALLOC_START, VMALLOC_END,
